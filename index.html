@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Matthew Chen — Portfolio</title>
+    <meta name="description" content="Matthew Chen's portfolio: a photo cut into 3D puzzle pieces, one piece per project." />
+    <meta name="theme-color" content="#0c0c0e" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230c0c0e'/%3E%3Cpath d='M18 20h9a5 5 0 1 1 10 0h9v9a5 5 0 1 1 0 10v9h-9a5 5 0 1 0-10 0h-9z' fill='%23ff5b24'/%3E%3C/svg%3E" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+    <link rel="stylesheet" href="./src/styles.css" />
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./vendor/three/three.module.js"
+        }
+      }
+    </script>
+    <link rel="modulepreload" href="./vendor/three/three.core.js" />
+    <link rel="modulepreload" href="./vendor/three/three.module.js" />
+  </head>
+  <body>
+    <!-- WebGL canvas goes here -->
+    <div id="stage"></div>
+
+    <!-- Nav, intro text, open button, section panel and fader are added here by src/main.js -->
+    <div id="ui"></div>
+
+    <!-- Shown until the app takes over -->
+    <div id="boot" class="boot" aria-hidden="true"><span class="boot__label">Cutting the puzzle</span></div>
+
+    <noscript>
+      <div class="noscript">
+        <p>This portfolio builds a 3D photo puzzle with JavaScript. Turn JavaScript on to explore it.</p>
+      </div>
+    </noscript>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
