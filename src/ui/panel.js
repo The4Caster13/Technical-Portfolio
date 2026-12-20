@@ -1,6 +1,10 @@
-// Side panel for a project section, About, Contact or the list of projects: right-side sheet on desktop,
-// bottom sheet on phones.
+// Side panel for a project (all its sections as chapters in one scroll), About, Contact or the list of
+// projects: right-side sheet on desktop, bottom sheet on phones.
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const READING_LINE = 0.3; // the chapter being read is the last one to cross this far down the panel
+const DWELL_MS = 300; // how long a chapter stays the one being read before onChapter hears of it
+const QUIET_MS = 900; // no onChapter while a scroll the panel started runs
+const CHAPTER_GAP = 12; // px left above a chapter scrolled to the top
 
 function icon(paths, size) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -32,6 +36,93 @@ function safeUrl(url) {
 }
 
 const externalIcon = () => icon(['M7 17 17 7', 'M8 7h9v9'], 14);
+const arrowIcon = () => icon(['M5 12h14', 'M13 6l6 6-6 6'], 18);
+
+function appendImage(parent, src, alt) {
+  const img = document.createElement('img');
+  img.className = 'panel__image';
+  img.alt = alt;
+  img.decoding = 'async';
+  img.addEventListener('error', () => img.remove(), { once: true });
+  img.src = String(src);
+  parent.append(img);
+}
+
+// Links as pills, each opening in a new tab
+function appendLinks(parent, links) {
+  const goodLinks = (Array.isArray(links) ? links : []).filter((link) => link && safeUrl(link.url));
+  if (!goodLinks.length) return;
+  const ul = document.createElement('ul');
+  ul.className = 'panel__links';
+  for (const link of goodLinks) {
+    const li = document.createElement('li');
+    const a = document.createElement('a');
+    a.href = safeUrl(link.url);
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    const label = document.createElement('span');
+    label.textContent = link.label ? String(link.label) : a.href;
+    a.append(label, externalIcon());
+    li.append(a);
+    ul.append(li);
+  }
+  parent.append(ul);
+}
+
+// Chapters: a project's sections in one scroll, each a numbered heading over its image, text, bullets
+// and links. Returns the chapter elements, in order.
+function appendChapters(parent, chapters) {
+  return (Array.isArray(chapters) ? chapters : []).map((chapter, i) => {
+    const { title = '', body = [], bullets = [], links = [], image = null } = chapter || {};
+    const section = document.createElement('section');
+    section.className = 'panel__chapter';
+    const number = document.createElement('p');
+    number.className = 'panel__chapter-number';
+    number.setAttribute('aria-hidden', 'true');
+    number.textContent = String(i + 1).padStart(2, '0');
+    const heading = document.createElement('h3');
+    heading.className = 'panel__chapter-title';
+    heading.textContent = String(title);
+    section.append(number, heading);
+    if (image) appendImage(section, image, heading.textContent);
+    appendParagraphs(section, body);
+    appendBullets(section, bullets);
+    appendLinks(section, links);
+    parent.append(section);
+    return section;
+  });
+}
+
+// After the last chapter: the next project, when there is one, and the way back to all of them.
+// end = { next: { title, href } | null, back: { label, href } }
+function appendEnd(parent, end) {
+  if (!end || typeof end !== 'object') return;
+  const nav = document.createElement('nav');
+  nav.className = 'panel__end';
+  nav.setAttribute('aria-label', 'More projects');
+  if (end.next && end.next.title && safeUrl(end.next.href)) {
+    const next = document.createElement('a');
+    next.className = 'panel__next';
+    next.href = safeUrl(end.next.href);
+    const label = document.createElement('span');
+    label.className = 'panel__next-label';
+    label.textContent = 'Next project';
+    const title = document.createElement('span');
+    title.className = 'panel__next-title';
+    title.textContent = String(end.next.title);
+    title.append(arrowIcon());
+    next.append(label, title);
+    nav.append(next);
+  }
+  if (end.back && safeUrl(end.back.href)) {
+    const back = document.createElement('a');
+    back.className = 'panel__back';
+    back.href = safeUrl(end.back.href);
+    back.textContent = String(end.back.label || 'Back');
+    nav.append(back);
+  }
+  if (nav.childElementCount) parent.append(nav);
+}
 
 function appendParagraphs(parent, value) {
   for (const text of asList(value)) {
@@ -95,7 +186,7 @@ function appendContacts(parent, rows) {
 }
 
 // Entries: links, each a title over a line of text (the nav's list of projects). The current one is
-// marked, and choosing it only closes the panel (onCurrent)
+// marked, and choosing it only closes the panel (onCurrent); the ones already read get a "Read" label
 function appendEntries(parent, entries, onCurrent) {
   const list = (Array.isArray(entries) ? entries : []).filter((entry) => entry && entry.title && safeUrl(entry.href));
   if (!list.length) return;
@@ -108,6 +199,12 @@ function appendEntries(parent, entries, onCurrent) {
     const title = document.createElement('span');
     title.className = 'panel__entry-title';
     title.textContent = String(entry.title);
+    if (entry.read && !entry.current) {
+      const read = document.createElement('span');
+      read.className = 'panel__entry-read';
+      read.textContent = 'Read';
+      title.append(' ', read);
+    }
     a.append(title);
     if (entry.text) {
       const text = document.createElement('span');
@@ -216,12 +313,31 @@ export function createPanel({ onClose = () => {} } = {}) {
 
   let open = false;
   let lastFocus = null;
+  // Chapters mode: the chapter elements, and who hears which one is being read
+  let chapterEls = [];
+  let onChapter = null;
+  let reading = -1; // the chapter at the reading line now
+  let reported = -1; // the last chapter onChapter heard of (or was opened or scrolled to)
+  let dwellTimer = 0;
+  let quietUntil = 0;
+  let scrollFrame = 0;
 
   closeBtn.addEventListener('click', () => close());
+  body.addEventListener('scroll', () => {
+    if (!chapterEls.length || scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      trackReading();
+    });
+  }, { passive: true });
 
+  // data: { eyebrow, title, lead, image, body, bullets, contacts, entries, links, note, chapters, end },
+  // where chapters = [{ title, body, bullets, links, image }, ...] opens scrolled to chapters[start] and
+  // tells onChapter(index) which one is being read as the reader scrolls
   function render({
     eyebrow: e = '',
     title: t = '',
+    lead = '',
     body: paragraphs = [],
     bullets = [],
     contacts = [],
@@ -229,47 +345,96 @@ export function createPanel({ onClose = () => {} } = {}) {
     links = [],
     note = null,
     image = null,
+    chapters = null,
+    start = 0,
+    onChapter: chapterListener = null,
+    end = null,
   } = {}) {
     eyebrow.textContent = e == null ? '' : String(e);
     title.textContent = t == null ? '' : String(t);
     content.replaceChildren();
 
-    if (image) {
-      const img = document.createElement('img');
-      img.className = 'panel__image';
-      img.alt = title.textContent;
-      img.decoding = 'async';
-      img.addEventListener('error', () => img.remove(), { once: true });
-      img.src = String(image);
-      content.append(img);
+    if (lead) {
+      const p = document.createElement('p');
+      p.className = 'panel__lead';
+      p.textContent = String(lead);
+      content.append(p);
     }
+    if (image) appendImage(content, image, title.textContent);
 
     appendParagraphs(content, paragraphs);
     appendBullets(content, bullets);
     appendContacts(content, contacts);
     appendEntries(content, entries, close);
-
-    const goodLinks = (Array.isArray(links) ? links : []).filter((link) => link && safeUrl(link.url));
-    if (goodLinks.length) {
-      const ul = document.createElement('ul');
-      ul.className = 'panel__links';
-      for (const link of goodLinks) {
-        const li = document.createElement('li');
-        const a = document.createElement('a');
-        a.href = safeUrl(link.url);
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        const label = document.createElement('span');
-        label.textContent = link.label ? String(link.label) : a.href;
-        a.append(label, externalIcon());
-        li.append(a);
-        ul.append(li);
-      }
-      content.append(ul);
-    }
-
+    appendLinks(content, links);
     appendNote(content, note);
+
+    stopTracking();
+    chapterEls = appendChapters(content, chapters);
+    onChapter = typeof chapterListener === 'function' ? chapterListener : null;
+    appendEnd(content, end);
     body.scrollTop = 0;
+    if (chapterEls.length) {
+      const index = Math.min(Math.max(0, Math.floor(Number(start) || 0)), chapterEls.length - 1);
+      reading = index;
+      reported = index;
+      quietUntil = performance.now() + QUIET_MS;
+      body.scrollTop = scrollTarget(index);
+    }
+  }
+
+  // Scrolls to chapter `index` (smoothly, unless reduced motion), unless it's the one being read already.
+  // Returns false outside chapters mode.
+  function showChapter(index) {
+    if (!open || !chapterEls[index]) return false;
+    reported = index;
+    if (index === reading) return true;
+    clearTimeout(dwellTimer);
+    quietUntil = performance.now() + QUIET_MS;
+    const smooth = !(typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    body.scrollTo({ top: scrollTarget(index), behavior: smooth ? 'smooth' : 'auto' });
+    return true;
+  }
+
+  function scrollTarget(index) {
+    return index === 0 ? 0 : Math.max(0, chapterEls[index].offsetTop - CHAPTER_GAP);
+  }
+
+  // The chapter being read: the last one whose top has passed the reading line, or the last one of all
+  // once the panel is scrolled to the end
+  function readingIndex() {
+    if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) return chapterEls.length - 1;
+    const line = body.scrollTop + body.clientHeight * READING_LINE;
+    let index = 0;
+    chapterEls.forEach((chapter, i) => {
+      if (chapter.offsetTop <= line) index = i;
+    });
+    return index;
+  }
+
+  // A chapter that stays the one being read for DWELL_MS is passed to onChapter, unless the panel
+  // started the scroll itself (QUIET_MS)
+  function trackReading() {
+    const index = readingIndex();
+    if (index === reading) return;
+    reading = index;
+    clearTimeout(dwellTimer);
+    if (performance.now() < quietUntil) return;
+    dwellTimer = setTimeout(() => {
+      if (!open || reading === reported) return;
+      reported = reading;
+      onChapter?.(reading);
+    }, DWELL_MS);
+  }
+
+  function stopTracking() {
+    clearTimeout(dwellTimer);
+    cancelAnimationFrame(scrollFrame);
+    scrollFrame = 0;
+    chapterEls = [];
+    onChapter = null;
+    reading = -1;
+    reported = -1;
   }
 
   function openPanel(data = {}) {
@@ -286,6 +451,7 @@ export function createPanel({ onClose = () => {} } = {}) {
   function close() {
     if (!open) return;
     open = false;
+    clearTimeout(dwellTimer);
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
     // The page reacts first (a raised About or Contact piece drops), so the focus coming back can show its piece
@@ -299,5 +465,5 @@ export function createPanel({ onClose = () => {} } = {}) {
     el.inert = true;
   }
 
-  return { el, open: openPanel, close, isOpen: () => open };
+  return { el, open: openPanel, close, isOpen: () => open, showChapter };
 }

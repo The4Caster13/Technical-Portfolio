@@ -6,7 +6,7 @@ import { Emitter } from '../core/emitter.js';
 import { Tweener, ease, lerp } from '../core/tween.js';
 import { computeGrid, buildLayout } from './jigsaw.js';
 import { coverUvRect, extendPastEdges, photoUv } from './photo.js';
-import { LIGHT_DIR, createPieceMesh, createPieceShadow, createRingMesh } from './pieceMesh.js';
+import { EDGE_STEP, LIGHT_DIR, createPieceMesh, createPieceShadow, createRingMesh } from './pieceMesh.js';
 
 const FOV = 35;
 const PUZZLE_HEIGHT = 10;          // world units; width = PUZZLE_HEIGHT * aspect
@@ -32,6 +32,9 @@ const RING_MIN = 1;                // past every edge, at least
 const RING_SPARE = 1;              // past the furthest point the camera can show
 const RING_MAX = 10;               // cap, for tilt settings steep enough to see the horizon
 const REACH_STEPS = [0, 0.25, 0.5, 0.75, 1]; // points sampled along each camera move, rest -> raised
+const INSET_MAX = 0.5;             // the most of the width setViewInset() can set aside (the ring allows for it)
+const INSET_MS = 500;              // how long the view takes to move for an inset, like the side panel
+const SEAM_FAINT = 0.35;           // an edge with a read piece on one side only, x the full seam
 
 const SETTINGS_DEFAULTS = {
   grid: 'auto',
@@ -54,6 +57,15 @@ const THEME_DEFAULTS = {
 };
 
 const degToRad = THREE.MathUtils.degToRad;
+
+// Seam alphas part way (t, 0-1) from a to b, both in _seamTargets() shape
+function mixSeams(a, b, t) {
+  return {
+    pieces: b.pieces.map((edges, i) => edges.map((v, k) => lerp(a.pieces[i]?.[k] ?? v, v, t))),
+    ring: lerp(a.ring, b.ring, t),
+    border: b.border.map((v, i) => lerp(a.border[i] ?? v, v, t)),
+  };
+}
 
 export class PuzzleView extends Emitter {
   constructor({
@@ -101,6 +113,14 @@ export class PuzzleView extends Emitter {
     this._v = new THREE.Vector3();
     this._camPos = new THREE.Vector3();
     this._camTarget = new THREE.Vector3();
+    this._probe = null;          // a spare camera, to see where a raised piece will settle
+    this._inset = 0;             // CSS px set aside on the right (setViewInset), now and where it's heading
+    this._insetTarget = 0;
+    this._insetTween = null;
+    this._seamIsRead = () => false; // setSeams(): which items count as read, and whether all are
+    this._seamComplete = false;
+    this._seams = null;          // the seam alphas on show (_seamTargets() shape)
+    this._seamTween = null;
     this._setupMotionPreference();
 
     this.scene = new THREE.Scene();
@@ -178,7 +198,7 @@ export class PuzzleView extends Emitter {
     this._height = height;
     const aspect = width / height;
     this.camera.aspect = aspect;
-    this.camera.updateProjectionMatrix();
+    this._applyViewOffset(); // in the new size's pixels; updates the projection too
     // Same shape: the world framing does not depend on pixel size, nothing to rebuild.
     if (this.layout && Math.abs(aspect - this._aspect) < 1e-4) return;
     this._aspect = aspect;
@@ -285,32 +305,86 @@ export class PuzzleView extends Emitter {
     });
   }
 
-  // Bottom-centre just under the raised piece, in CSS px relative to the canvas.
-  getRaisedAnchor() {
+  // The raised piece on screen, in CSS px relative to the canvas: its box { left, right, top, bottom },
+  // plus (x, y) = bottom-centre just under it. settled: where it will be once the piece and the camera
+  // (and any inset) arrive, rather than now.
+  getRaisedAnchor({ settled = false } = {}) {
     if (this.raisedIndex === -1 || this._disposed) return null;
     const rec = this._pieces[this.raisedIndex];
     if (!rec) return null;
-    const { minX, maxX, minY, maxY } = rec.bounds;
-    const { x: cx, y: cy } = rec.piece.center;
-    const z0 = rec.group.position.z;
-    const z1 = z0 + this._depth;
-    let sMinX = Infinity;
-    let sMaxX = -Infinity;
-    let sMaxY = -Infinity;
-    for (const x of [minX, maxX]) {
-      for (const y of [minY, maxY]) {
-        for (const z of [z0, z1]) {
-          this._v.set(cx + x, cy + y, z).project(this.camera);
-          const px = ((this._v.x + 1) / 2) * this._width;
-          const py = ((1 - this._v.y) / 2) * this._height;
-          if (px < sMinX) sMinX = px;
-          if (px > sMaxX) sMaxX = px;
-          if (py > sMaxY) sMaxY = py;
-        }
-      }
+    if (!settled) return this._screenBox(rec, this.camera, rec.group.position.z);
+    const probe = this._probe || (this._probe = new THREE.PerspectiveCamera());
+    probe.copy(this.camera);
+    this._offsetCamera(probe, this._insetTarget);
+    const pose = this._raisedPose(rec.piece.center);
+    probe.position.copy(pose.pos);
+    probe.lookAt(pose.target);
+    probe.updateMatrixWorld(true);
+    return this._screenBox(rec, probe, this._liftH);
+  }
+
+  // Where a piece's centre is on screen now, in CSS px relative to the canvas, or null
+  getPieceCentre(index) {
+    const rec = this._pieces[index];
+    if (!rec || this._disposed) return null;
+    const { x, y } = rec.piece.center;
+    this._v.set(x, y, rec.group.position.z + this._depth).project(this.camera);
+    return { x: ((this._v.x + 1) / 2) * this._width, y: ((1 - this._v.y) / 2) * this._height };
+  }
+
+  // Sets aside `right` CSS px on the right of the canvas (a side panel), so the scene centres in what's
+  // left; 0 gives the whole canvas back. Moves over INSET_MS. Picking and getRaisedAnchor() follow,
+  // since they use the same projection.
+  setViewInset({ right = 0 } = {}) {
+    if (this._disposed) return;
+    const to = Math.max(0, Math.min(Number(right) || 0, this._width * INSET_MAX));
+    if (Math.abs(to - this._insetTarget) < 0.5) return;
+    this._insetTarget = to;
+    if (this._insetTween) this._insetTween.cancel();
+    this._insetTween = null;
+    const from = this._inset;
+    const ms = this._ms(INSET_MS);
+    if (ms === 0) {
+      this._setInset(to);
+      return;
     }
-    if (!Number.isFinite(sMinX) || !Number.isFinite(sMaxX) || !Number.isFinite(sMaxY)) return null;
-    return { x: (sMinX + sMaxX) / 2, y: sMaxY };
+    const handle = this._tweens.add({
+      duration: ms,
+      ease: ease.outCubic,
+      onUpdate: (t) => this._setInset(lerp(from, to, t)),
+      onComplete: () => {
+        if (this._insetTween === handle) this._insetTween = null;
+      },
+    });
+    this._insetTween = handle;
+  }
+
+  // Which pieces count as read, for the seams: isRead(item) for each piece's item (null for a blank
+  // piece), and complete once every project is. An edge shows in full between two unread pieces, faintly
+  // with one side read, and not at all with both; the ring past the edges counts as unread. Once
+  // complete, no seam shows at all. Fades over ms (at once with reduced motion), and holds through rebuilds.
+  setSeams({ isRead = () => false, complete = false } = {}, { ms = 0 } = {}) {
+    if (this._disposed) return;
+    this._seamIsRead = typeof isRead === 'function' ? isRead : () => false;
+    this._seamComplete = !!complete;
+    if (this._seamTween) this._seamTween.cancel();
+    this._seamTween = null;
+    const from = this._seams;
+    const to = this._seamTargets();
+    const duration = this._motionScale < 1 ? 0 : Math.max(0, Number(ms) || 0);
+    if (!from || duration === 0) {
+      this._writeSeams(to);
+      return;
+    }
+    const handle = this._tweens.add({
+      duration,
+      ease: ease.inOutCubic,
+      onUpdate: (t) => this._writeSeams(mixSeams(from, to, t)),
+      onComplete: () => {
+        if (this._seamTween === handle) this._seamTween = null;
+      },
+    });
+    this._seamTween = handle;
   }
 
   // Flies the camera into the raised piece. The view ignores input until reset().
@@ -345,6 +419,9 @@ export class PuzzleView extends Emitter {
     this._hoverIndex = -1;
     this._busy = false;
     this._clearSpotlight();
+    this._insetTarget = 0; // nothing raised, so nothing to keep clear of a panel
+    this._setInset(0);
+    this._writeSeams(this._seamTargets()); // a fade cut short ends where it was going
     this._snapCameraToRest();
     if (wasRaised !== -1) this.emit('drop', wasRaised);
   }
@@ -384,6 +461,7 @@ export class PuzzleView extends Emitter {
     this._hoverIndex = -1;
     this._busy = false;
     this._clearSpotlight();
+    this._setInset(this._insetTarget);
     this._snapCameraToRest();
     if (wasRaised !== -1) this.emit('drop', wasRaised);
   }
@@ -485,12 +563,14 @@ export class PuzzleView extends Emitter {
       uvRect,
       topMaterial: this._topMaterial,
       sideMaterial: this._sideMaterial,
+      cols,
     });
     for (const mesh of this._ring.userData.pickables) {
       mesh.userData.ring = true;
       this._pickables.push(mesh);
     }
     this._root.add(this._ring);
+    this._writeSeams(this._seamTargets()); // piece indices change with the grid, so work them out again
   }
 
   // The item on piece `index` of `total`, or null for a blank piece. Items fill the pieces in reading
@@ -508,7 +588,8 @@ export class PuzzleView extends Emitter {
   }
 
   // Ring cells to add past each edge so the camera never shows where the puzzle ends: at rest,
-  // with any piece raised, and on the way between the two. Needs _depth and _liftH set.
+  // with any piece raised, and on the way between the two, with or without the largest inset.
+  // Needs _depth and _liftH set.
   _ringSize(cols, rows, width, height) {
     const cellW = width / cols;
     const cellH = height / rows;
@@ -523,24 +604,27 @@ export class PuzzleView extends Emitter {
     let minY = Infinity;
     let maxY = -Infinity;
     const rest = this._restPose();
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const raised = this._raisedPose({ x: -width / 2 + (c + 0.5) * cellW, y: height / 2 - (r + 0.5) * cellH });
-        for (const t of REACH_STEPS) {
-          cam.position.lerpVectors(rest.pos, raised.pos, t);
-          cam.lookAt(target.lerpVectors(rest.target, raised.target, t));
-          cam.updateMatrixWorld(true);
-          for (const [x, y] of corners) {
-            ray.origin.copy(cam.position);
-            ray.direction.set(x, y, 0.5).unproject(cam).sub(cam.position).normalize();
-            if (!ray.intersectPlane(surface, hit)) {
-              // This view reaches the horizon: no ring is big enough, so use the largest
-              return { left: RING_MAX, right: RING_MAX, top: RING_MAX, bottom: RING_MAX };
+    for (const inset of [0, this._width * INSET_MAX]) {
+      this._offsetCamera(cam, inset);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const raised = this._raisedPose({ x: -width / 2 + (c + 0.5) * cellW, y: height / 2 - (r + 0.5) * cellH });
+          for (const t of REACH_STEPS) {
+            cam.position.lerpVectors(rest.pos, raised.pos, t);
+            cam.lookAt(target.lerpVectors(rest.target, raised.target, t));
+            cam.updateMatrixWorld(true);
+            for (const [x, y] of corners) {
+              ray.origin.copy(cam.position);
+              ray.direction.set(x, y, 0.5).unproject(cam).sub(cam.position).normalize();
+              if (!ray.intersectPlane(surface, hit)) {
+                // This view reaches the horizon: no ring is big enough, so use the largest
+                return { left: RING_MAX, right: RING_MAX, top: RING_MAX, bottom: RING_MAX };
+              }
+              minX = Math.min(minX, hit.x);
+              maxX = Math.max(maxX, hit.x);
+              minY = Math.min(minY, hit.y);
+              maxY = Math.max(maxY, hit.y);
             }
-            minX = Math.min(minX, hit.x);
-            maxX = Math.max(maxX, hit.x);
-            minY = Math.min(minY, hit.y);
-            maxY = Math.max(maxY, hit.y);
           }
         }
       }
@@ -626,6 +710,49 @@ export class PuzzleView extends Emitter {
     this.camera.position.copy(this._camPos);
     this.camera.lookAt(this._camTarget);
     this.camera.updateMatrixWorld(true);
+  }
+
+  // Centres the scene in what an inset of `inset` CSS px on the right leaves, by viewing a window half
+  // the inset to the right of the full image (updates the projection)
+  _offsetCamera(camera, inset) {
+    if (!(inset >= 0.5)) camera.clearViewOffset();
+    else camera.setViewOffset(this._width, this._height, inset / 2, 0, this._width, this._height);
+  }
+
+  _setInset(px) {
+    this._inset = px;
+    this._applyViewOffset();
+  }
+
+  _applyViewOffset() {
+    this._inset = Math.min(this._inset, this._width * INSET_MAX);
+    this._offsetCamera(this.camera, this._inset);
+  }
+
+  // A piece's box on screen as `camera` sees it with its bottom at height z0, in CSS px relative to the
+  // canvas, plus its bottom-centre (x, y); null if it can't be projected
+  _screenBox(rec, camera, z0) {
+    const { minX, maxX, minY, maxY } = rec.bounds;
+    const { x: cx, y: cy } = rec.piece.center;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const x of [minX, maxX]) {
+      for (const y of [minY, maxY]) {
+        for (const z of [z0, z0 + this._depth]) {
+          this._v.set(cx + x, cy + y, z).project(camera);
+          const px = ((this._v.x + 1) / 2) * this._width;
+          const py = ((1 - this._v.y) / 2) * this._height;
+          left = Math.min(left, px);
+          right = Math.max(right, px);
+          top = Math.min(top, py);
+          bottom = Math.max(bottom, py);
+        }
+      }
+    }
+    if (![left, right, top, bottom].every(Number.isFinite)) return null;
+    return { left, right, top, bottom, x: (left + right) / 2, y: bottom };
   }
 
   // Resolves true when the camera arrives, false if another move replaced it.
@@ -787,6 +914,38 @@ export class PuzzleView extends Emitter {
     this._tweens.clear();
     this._pieceTweens.clear();
     this._lightTweens.clear();
+    this._insetTween = null;
+    this._seamTween = null;
+  }
+
+  // ------------------------------------------------------------------ seams
+
+  // The alpha every seam should have for the read state setSeams() gave:
+  // { pieces: [[bottom, right, top, left], ...] by piece index, ring, border: [...] by piece index },
+  // where ring is for the seams between ring pieces and border[i] for the ring's seams along piece i
+  _seamTargets() {
+    const { cols, rows } = this.layout;
+    const ringRead = this._seamComplete;
+    // Complete: every seam goes, even beside a page that was never opened
+    const strength = (a, b) => (ringRead || (a && b) ? 0 : a || b ? SEAM_FAINT : 1);
+    const read = this._pieces.map((rec) => !!rec && !!this._seamIsRead(rec.item ?? null));
+    const pieces = this._pieces.map((rec) => {
+      const { col, row } = rec.piece;
+      return EDGE_STEP.map(([dc, dr]) => {
+        const c = col + dc;
+        const r = row + dr;
+        const inGrid = c >= 0 && c < cols && r >= 0 && r < rows;
+        return strength(read[rec.index], inGrid ? read[r * cols + c] : ringRead);
+      });
+    });
+    const border = read.map((isRead) => strength(isRead, ringRead));
+    return { pieces, ring: ringRead ? 0 : 1, border };
+  }
+
+  _writeSeams(state) {
+    this._seams = state;
+    for (const rec of this._pieces) if (rec) rec.group.userData.setSeamEdges?.(state.pieces[rec.index]);
+    this._ring?.userData.setSeams?.(state.ring, state.border);
   }
 
   // Every change to a piece's height goes through here, so its shadow follows

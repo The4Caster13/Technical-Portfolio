@@ -12,6 +12,9 @@ const SHADOW_PX = 128; // canvas size along the longer side of a piece's shadow
 // the left, a little to the front (the camera tilts from the front, -y), and above
 export const LIGHT_DIR = [-4, -3, 5.5];
 
+// The piece across edge k (0 bottom, 1 right, 2 top, 3 left), as [column, row] steps; rows run downward
+export const EDGE_STEP = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+
 // Side walls show the photo at their edge, running straight down the side, with shading baked into
 // vertex colours (the wall material is unlit, like the tops):
 const WALL_LIGHT = [LIGHT_DIR[0] / Math.hypot(LIGHT_DIR[0], LIGHT_DIR[1]), LIGHT_DIR[1] / Math.hypot(LIGHT_DIR[0], LIGHT_DIR[1])];
@@ -114,17 +117,70 @@ function buildSideGeometry(piece, depth, map) {
   return wallGeometry(out);
 }
 
-// Seams sit just above the top cap.
+// Seams sit just above the top cap: black lines. Where edges fade one by one, every point carries its own
+// alpha (a 4-channel vertex colour) and the segments of an edge share a tag, so one edge can fade alone.
+const SEAM_OPACITY = 0.25;
 const seamZ = (depth) => depth + Math.max(depth * 0.01, 0.0005);
-const seamMaterial = () =>
-  new THREE.LineBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.25, depthWrite: false });
+const seamMaterial = (vertexAlpha = false) =>
+  new THREE.LineBasicMaterial({
+    color: 0x000000,
+    vertexColors: vertexAlpha,
+    transparent: true,
+    opacity: SEAM_OPACITY,
+    depthWrite: false,
+  });
 
-function buildSeamGeometry(piece, z) {
-  const pts = [];
-  for (const p of piece.outline) pts.push(p.x, p.y, z);
+// Appends a piece's outline to `out` as separate segments, moved by (ox, oy). tag(k) names edge k
+// (0 bottom, 1 right, 2 top, 3 left) in out.tags, once per point; null leaves that edge out.
+function appendSeam(out, piece, z, tag, ox = 0, oy = 0) {
+  const { outline, edgeStart } = piece;
+  const n = outline.length;
+  for (let k = 0; k < 4; k++) {
+    const t = tag(k);
+    if (t === null) continue;
+    const end = k < 3 ? edgeStart[k + 1] : n;
+    for (let i = edgeStart[k]; i < end; i++) {
+      const a = outline[i];
+      const b = outline[(i + 1) % n];
+      out.pos.push(a.x + ox, a.y + oy, z, b.x + ox, b.y + oy, z);
+      out.tags.push(t, t);
+    }
+  }
+}
+
+// Line segments whose points take their alpha from their tag: setAlphas(alphaOf) gives each point
+// alphaOf[tag], and hides the lines when nothing shows. Returns null with no segments.
+function tintedSeams({ pos, tags }, name) {
+  if (!pos.length) return null;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-  return geo;
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const colors = new THREE.Float32BufferAttribute(new Float32Array(tags.length * 4), 4); // black, alpha 0
+  colors.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('color', colors);
+  const material = seamMaterial(true);
+  const lines = new THREE.LineSegments(geo, material);
+  lines.name = name;
+  lines.raycast = () => {}; // never pickable
+  lines.visible = false;
+  let last = null;
+  function setAlphas(alphaOf) {
+    if (last && last.length === alphaOf.length && last.every((v, i) => Math.abs(v - alphaOf[i]) < 1e-4)) return;
+    last = Array.from(alphaOf);
+    const array = colors.array;
+    let any = false;
+    for (let v = 0; v < tags.length; v++) {
+      const a = Math.max(0, Math.min(1, Number(alphaOf[tags[v]]) || 0));
+      array[v * 4 + 3] = a;
+      if (a > 0.001) any = true;
+    }
+    colors.needsUpdate = true;
+    lines.visible = any;
+  }
+  function dispose() {
+    geo.dispose();
+    material.dispose();
+  }
+  return { lines, setAlphas, dispose };
 }
 
 function truncate(ctx, text, maxW) {
@@ -313,11 +369,11 @@ export function createPieceMesh(piece, opts = {}) {
   side.name = 'side';
   side.userData.pieceIndex = piece.index;
 
-  const seamGeo = buildSeamGeometry(piece, seamZ(depth));
-  const seamMat = seamMaterial();
-  const seam = new THREE.LineLoop(seamGeo, seamMat);
-  seam.name = 'seam';
-  seam.raycast = () => {}; // never pickable
+  const seamLines = { pos: [], tags: [] };
+  appendSeam(seamLines, piece, seamZ(depth), (k) => k);
+  const seams = tintedSeams(seamLines, 'seam');
+  seams.setAlphas([1, 1, 1, 1]);
+  const seam = seams.lines;
 
   group.add(side, top, seam);
 
@@ -352,17 +408,15 @@ export function createPieceMesh(piece, opts = {}) {
     if (peek) peek.visible = !!visible;
   }
 
-  function setSeamOpacity(a) {
-    const v = Math.max(0, Math.min(1, Number(a) || 0));
-    seamMat.opacity = v;
-    seam.visible = v > 0.001;
+  // How much of each edge's seam shows, 0-1: [bottom, right, top, left]
+  function setSeamEdges(alphas) {
+    seams.setAlphas(alphas);
   }
 
   function dispose() {
     topGeo.dispose();
     sideGeo.dispose();
-    seamGeo.dispose();
-    seamMat.dispose();
+    seams.dispose();
     if (peek) group.remove(peek);
     if (peekMat) peekMat.dispose();
     if (peekTex) peekTex.dispose();
@@ -371,7 +425,7 @@ export function createPieceMesh(piece, opts = {}) {
     peekTex = null;
   }
 
-  group.userData = { index: piece.index, pickables: [top, side], setPeek, setSeamOpacity, dispose, top, side, seam };
+  group.userData = { index: piece.index, pickables: [top, side], setPeek, setSeamEdges, dispose, top, side, seam };
   return group;
 }
 
@@ -450,9 +504,9 @@ export function createPieceShadow(piece, { soft = 0.1 } = {}) {
 /**
  * The ring of pieces past the grid's edges, so the puzzle looks endless when the view tilts.
  * They never move: a photo top per piece (separate meshes keep picking cheap), walls only on the
- * edges a grid piece can lift away from, and all their seams in one line set.
- * opts: { depth, width, height, uvRect, topMaterial, sideMaterial }
- * Returns a THREE.Group at the origin; userData = { pickables: [Mesh, ...], dispose() }.
+ * edges a grid piece can lift away from, and their seams in two line sets (see setSeams).
+ * opts: { depth, width, height, uvRect, topMaterial, sideMaterial, cols }; cols = the grid's columns
+ * Returns a THREE.Group at the origin; userData = { pickables: [Mesh, ...], setSeams(ring, borders), dispose() }.
  */
 export function createRingMesh(pieces, opts = {}) {
   const {
@@ -462,6 +516,7 @@ export function createRingMesh(pieces, opts = {}) {
     uvRect = { u0: 0, v0: 0, u1: 1, v1: 1 },
     topMaterial,
     sideMaterial,
+    cols = 1,
   } = opts;
 
   const group = new THREE.Group();
@@ -495,31 +550,49 @@ export function createRingMesh(pieces, opts = {}) {
     group.add(mesh);
   }
 
-  const seamMat = seamMaterial();
+  // Seams: those between ring pieces in one line set that fades as a whole, and those along the grid's
+  // edges in another, each point tagged with the grid piece it borders
   const z = seamZ(depth);
-  const pts = [];
-  for (const { outline, center } of pieces) {
-    for (let i = 0; i < outline.length; i++) {
-      const a = outline[i];
-      const b = outline[(i + 1) % outline.length];
-      pts.push(a.x + center.x, a.y + center.y, z, b.x + center.x, b.y + center.y, z);
-    }
+  const inner = { pos: [], tags: [] };
+  const border = { pos: [], tags: [] };
+  for (const piece of pieces) {
+    const { center, nextToGrid, col, row } = piece;
+    appendSeam(inner, piece, z, (k) => (nextToGrid?.[k] ? null : 0), center.x, center.y);
+    appendSeam(border, piece, z, (k) => (nextToGrid?.[k] ? (row + EDGE_STEP[k][1]) * cols + col + EDGE_STEP[k][0] : null), center.x, center.y);
   }
-  if (pts.length) {
+  const seamMat = seamMaterial();
+  let ringSeams = null;
+  if (inner.pos.length) {
     const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const seams = new THREE.LineSegments(geo, seamMat);
-    seams.name = 'ring-seams';
-    seams.raycast = () => {}; // never pickable
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(inner.pos, 3));
+    ringSeams = new THREE.LineSegments(geo, seamMat);
+    ringSeams.name = 'ring-seams';
+    ringSeams.raycast = () => {}; // never pickable
     geometries.push(geo);
-    group.add(seams);
+    group.add(ringSeams);
+  }
+  const borderSeams = tintedSeams(border, 'ring-border-seams');
+  if (borderSeams) {
+    let tags = 0;
+    for (const t of border.tags) tags = Math.max(tags, t + 1);
+    borderSeams.setAlphas(new Array(tags).fill(1));
+    group.add(borderSeams.lines);
+  }
+
+  // How much shows, 0-1: ring, of the seams between ring pieces; borders[i], of those along grid piece i
+  function setSeams(ring, borders) {
+    const a = Math.max(0, Math.min(1, Number(ring) || 0));
+    seamMat.opacity = SEAM_OPACITY * a;
+    if (ringSeams) ringSeams.visible = a > 0.001;
+    borderSeams?.setAlphas(borders);
   }
 
   function dispose() {
     for (const geo of geometries) geo.dispose();
     seamMat.dispose();
+    borderSeams?.dispose();
   }
 
-  group.userData = { pickables, dispose };
+  group.userData = { pickables, setSeams, dispose };
   return group;
 }

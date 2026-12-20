@@ -1,5 +1,6 @@
 // Top nav: wordmark (click = home) and, inside a project, a breadcrumb on the left; the main links
-// (Home, About, Projects, Contact) in a pill in the middle; a Résumé link on the right, once there is one.
+// (Home, About, Projects, Contact) in a pill in the middle; on the right, how many projects have been
+// read (home only) and a Résumé link, once there is one.
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function icon(paths, size = 16) {
@@ -29,6 +30,7 @@ export function createNav({
   onAbout = () => {},
   onProjects = () => {},
   onContact = () => {},
+  onProgress = () => {},
 } = {}) {
   const el = document.createElement('header');
   el.className = 'nav';
@@ -95,7 +97,19 @@ export function createNav({
   };
   const projects = button('Projects', onProjects);
   links.append(home, button('About', onAbout), projects, button('Contact', onContact));
-  el.append(left, links);
+
+  const right = document.createElement('div');
+  right.className = 'nav__right';
+
+  // "3 / 15 read": opens the list of projects, or the closing card once all are read (onProgress)
+  const counter = document.createElement('button');
+  counter.type = 'button';
+  counter.className = 'nav__progress';
+  counter.hidden = true;
+  counter.addEventListener('click', () => onProgress());
+  counter.addEventListener('animationend', () => counter.classList.remove('is-ticking'));
+  right.append(counter);
+  el.append(left, links, right);
 
   // The résumé PDF in a new tab, only once config.contact.resume names one
   const pdf = String(resume || '').trim();
@@ -108,7 +122,7 @@ export function createNav({
     const label = document.createElement('span');
     label.textContent = 'Résumé';
     link.append(label, icon(['M7 17 17 7', 'M8 7h9v9'], 13));
-    el.append(link);
+    right.append(link);
   }
 
   // The filled link: Projects inside a project (the current section; the breadcrumb names the page),
@@ -128,5 +142,17 @@ export function createNav({
     setCurrent(text === '' ? home : projects);
   }
 
-  return { el, setTrail };
+  // The counter, shown when visible and there are projects; it ticks when the count goes up
+  let shownRead = null;
+  function setProgress({ read = 0, total = 0, visible = true } = {}) {
+    counter.hidden = !visible || !(total > 0);
+    if (counter.hidden) return;
+    counter.textContent = `${read} / ${total} read`;
+    counter.setAttribute('aria-label', `${read} of ${total} projects read`);
+    counter.classList.toggle('is-complete', read >= total);
+    if (shownRead !== null && read > shownRead) counter.classList.add('is-ticking');
+    shownRead = read;
+  }
+
+  return { el, setTrail, setProgress };
 }

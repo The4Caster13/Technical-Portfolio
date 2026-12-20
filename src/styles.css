@@ -270,8 +270,68 @@ button {
   color: var(--paper-ink);
 }
 
-.nav__resume {
+/* The read counter (home only) and the Résumé button */
+.nav__right {
   justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* "3 / 15 read": the dot fills once every project is read, and the pill pulses when the count goes up */
+.nav__progress {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 13px 8px 11px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.24);
+  border-radius: 999px;
+  background: rgb(var(--page-bg-rgb) / 0.3);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: rgb(var(--ink-rgb) / 0.88);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.nav__progress::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.nav__progress.is-complete::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.nav__progress:hover {
+  background: rgb(var(--ink-rgb) / 0.14);
+  color: var(--ink);
+}
+
+.nav__progress.is-ticking {
+  animation: tick 0.9s var(--ease-out);
+}
+
+@keyframes tick {
+  0% { transform: scale(1); }
+  25% { transform: scale(1.1); border-color: var(--accent); }
+  100% { transform: scale(1); }
+}
+
+.nav__resume {
   pointer-events: auto;
   display: inline-flex;
   align-items: center;
@@ -440,9 +500,57 @@ button {
   50% { color: rgb(var(--ink-rgb) / 1); }
 }
 
-/* ---------- Open button (follows the raised piece) ---------- */
+/* ---------- About and Contact labels (on their pieces at home) ---------- */
 
-.open-wrap {
+/* Dark glass, unlike the cream labels printed on project pieces; clicks pass through to the piece */
+.page-chips {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.3s ease, visibility 0s linear 0.3s;
+}
+
+.page-chips.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.4s ease 0.15s, visibility 0s;
+}
+
+.page-chip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px 7px 11px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.3);
+  border-radius: 999px;
+  background: rgb(12 12 14 / 0.5);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.page-chip svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* ---------- Info card (beside a raised home piece) ---------- */
+
+.info-wrap {
   position: absolute;
   top: 0;
   left: 0;
@@ -451,54 +559,127 @@ button {
   will-change: transform;
 }
 
-.open-btn {
+.info-card {
+  width: min(320px, calc(100vw - 24px));
+  padding: 18px 20px 20px;
+  border-radius: 16px;
+  background: var(--paper);
+  color: var(--paper-ink);
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.42), 0 2px 8px rgb(0 0 0 / 0.22);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(10px) scale(0.97);
+  transition: opacity 0.25s ease, transform 0.4s var(--ease-out), visibility 0s linear 0.4s;
+}
+
+.info-card.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+  transition: opacity 0.3s ease 0.12s, transform 0.45s var(--ease-out) 0.12s, visibility 0s;
+}
+
+.info-card :focus-visible {
+  outline-color: var(--paper-ink);
+}
+
+/* The area's dot, then "FINANCE · 2025" */
+.info-card__meta {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgb(var(--paper-ink-rgb) / 0.64);
+}
+
+.info-card__dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px rgb(var(--paper-ink-rgb) / 0.08);
+}
+
+.info-card__title {
+  margin: 10px 0 0;
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 400;
+  line-height: 1;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.info-card__text {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.45;
+  color: rgb(var(--paper-ink-rgb) / 0.78);
+}
+
+.info-card__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.info-card__tags li {
+  padding: 4px 9px;
+  border: 1px solid rgb(var(--paper-ink-rgb) / 0.18);
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: rgb(var(--paper-ink-rgb) / 0.75);
+}
+
+.info-card__open {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 17px 12px 21px;
+  margin-top: 16px;
+  padding: 11px 16px 11px 20px;
   border: 0;
   border-radius: 999px;
-  background: var(--ink);
-  color: var(--page-bg);
+  background: var(--paper-ink);
+  color: var(--paper);
   font-family: var(--font-ui);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 14px 34px rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.25);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transform: translateY(10px) scale(0.96);
-  transition: opacity 0.25s ease, transform 0.4s var(--ease-out), visibility 0s linear 0.4s, background-color 0.2s, color 0.2s;
+  transition: background-color 0.2s, color 0.2s;
 }
 
-.open-btn.is-visible {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-  transform: none;
-  transition: opacity 0.3s ease 0.12s, transform 0.45s var(--ease-out) 0.12s, visibility 0s, background-color 0.2s, color 0.2s;
-}
-
-.open-btn:hover {
+.info-card__open:hover {
   background: var(--accent);
-  color: var(--page-bg);
+  color: var(--paper-ink);
 }
 
-.open-btn svg {
+.info-card__open svg {
   flex: none;
   width: 16px;
   height: 16px;
   transition: transform 0.25s var(--ease-out);
 }
 
-.open-btn:hover svg {
+.info-card__open:hover svg {
   transform: translateX(3px);
 }
 
-.open-btn:focus-visible {
+.info-card__open:focus-visible {
   border-radius: 999px;
 }
 
@@ -588,7 +769,9 @@ button {
   border-radius: 50%;
 }
 
+/* Positioned, so each chapter's offsetTop counts from the top of the scroll */
 .panel__body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -831,6 +1014,132 @@ button {
   color: rgb(var(--paper-ink-rgb) / 0.75);
 }
 
+/* Read, in the list of projects */
+.panel__entry-read {
+  margin-left: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  vertical-align: 0.4em;
+  color: rgb(var(--paper-ink-rgb) / 0.64);
+}
+
+/* A project's one-liner, under its name */
+.panel__lead {
+  margin: -8px 0 20px;
+  font-size: 18px;
+  line-height: 1.5;
+  color: rgb(var(--paper-ink-rgb) / 0.82);
+}
+
+/* A project's sections as chapters in one scroll, each numbered */
+.panel__chapter {
+  margin-top: 28px;
+  padding-top: 26px;
+  border-top: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__chapter-number {
+  margin: 0 0 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  color: rgb(var(--paper-ink-rgb) / 0.64);
+}
+
+.panel__chapter-title {
+  margin: 0 0 14px;
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 400;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+.panel__chapter .panel__bullets {
+  margin-bottom: 16px;
+}
+
+/* After the last chapter: the next project, then the way back to all of them */
+.panel__end {
+  display: grid;
+  gap: 14px;
+  margin: 40px 0 0;
+  padding-top: 26px;
+  border-top: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__next {
+  display: grid;
+  gap: 6px;
+  padding: 18px 20px 20px;
+  border-radius: 14px;
+  background: var(--paper-ink);
+  color: var(--paper);
+  text-decoration: none;
+  transition: background-color 0.2s;
+}
+
+.panel__next:hover {
+  background: rgb(var(--paper-ink-rgb) / 0.86);
+}
+
+.panel__next-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  opacity: 0.72;
+}
+
+.panel__next-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-family: var(--font-display);
+  font-size: 30px;
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.panel__next-title svg {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  transition: transform 0.25s var(--ease-out);
+}
+
+.panel__next:hover .panel__next-title svg {
+  transform: translateX(3px);
+}
+
+.panel__back {
+  justify-self: start;
+  padding: 10px 18px;
+  border: 1px solid rgb(var(--paper-ink-rgb) / 0.28);
+  border-radius: 999px;
+  color: var(--paper-ink);
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.panel__back:hover {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+  color: var(--paper);
+}
+
+.panel__back:focus-visible {
+  border-radius: 999px;
+}
+
 /* A titled block after the rest, e.g. "How this site was built" */
 .panel__note {
   margin: 32px 0 0;
@@ -848,6 +1157,161 @@ button {
 
 .panel__note .panel__bullets {
   margin-bottom: 0;
+}
+
+/* ---------- Closing card (every project read) ---------- */
+
+.closing {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: calc(var(--nav-h) + 16px) 20px 32px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.6s ease, visibility 0s linear 0.6s;
+}
+
+.closing.is-open {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.8s ease, visibility 0s;
+}
+
+.closing__card {
+  position: relative;
+  width: min(460px, 100%);
+  padding: 36px 36px 32px;
+  border-radius: 20px;
+  background: var(--paper);
+  color: var(--paper-ink);
+  text-align: center;
+  box-shadow: 0 30px 80px rgb(0 0 0 / 0.45);
+  pointer-events: auto;
+  transform: translateY(12px);
+  transition: transform 0.8s var(--ease-out);
+}
+
+.closing.is-open .closing__card {
+  transform: none;
+}
+
+/* Focus lands on the card itself when it opens, so screen readers start at its heading */
+.closing__card:focus-visible {
+  outline: none;
+}
+
+.closing :focus-visible {
+  outline-color: var(--paper-ink);
+}
+
+.closing__close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid rgb(var(--paper-ink-rgb) / 0.2);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--paper-ink);
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.closing__close:hover {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+  color: var(--paper);
+}
+
+.closing__close:focus-visible {
+  border-radius: 50%;
+}
+
+.closing__eyebrow {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: rgb(var(--paper-ink-rgb) / 0.64);
+}
+
+.closing__title {
+  margin: 14px 0 0;
+  font-family: var(--font-display);
+  font-size: clamp(34px, 5vw, 48px);
+  font-weight: 400;
+  line-height: 1;
+  text-wrap: balance;
+}
+
+.closing__text {
+  margin: 12px 0 0;
+  font-size: 17px;
+  line-height: 1.5;
+  color: rgb(var(--paper-ink-rgb) / 0.82);
+}
+
+.closing__contacts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 10px;
+  margin: 20px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.closing__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--paper-ink-rgb) / 0.3);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  transition: text-decoration-color 0.2s;
+}
+
+.closing__link:hover {
+  text-decoration-color: currentColor;
+}
+
+.closing__dot {
+  color: rgb(var(--paper-ink-rgb) / 0.4);
+}
+
+.closing__restart {
+  margin-top: 26px;
+  padding: 11px 22px;
+  border: 1px solid rgb(var(--paper-ink-rgb) / 0.28);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--paper-ink);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.closing__restart:hover {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+  color: var(--paper);
+}
+
+.closing__restart:focus-visible {
+  border-radius: 999px;
 }
 
 /* ---------- Keyboard / screen-reader list (shown when it gets focus) ---------- */
@@ -925,6 +1389,15 @@ button {
   background: rgb(var(--paper-ink-rgb) / 0.08);
 }
 
+.skip-list__read {
+  margin-left: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: rgb(var(--paper-ink-rgb) / 0.64);
+}
+
 /* ---------- No JavaScript ---------- */
 
 .noscript {
@@ -972,7 +1445,7 @@ button {
     grid-row: 1;
   }
 
-  .nav__resume {
+  .nav__right {
     grid-column: 2;
     grid-row: 1;
   }
@@ -1037,6 +1510,16 @@ button {
     font-size: 12.5px;
   }
 
+  .nav__right {
+    gap: 8px;
+  }
+
+  .nav__progress {
+    padding: 6px 10px 6px 9px;
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+  }
+
   .nav__current {
     max-width: 34vw;
   }
@@ -1060,16 +1543,30 @@ button {
   }
 
   .intro,
-  .open-btn,
-  .open-btn.is-visible,
+  .page-chips,
+  .page-chips.is-visible,
+  .info-card,
+  .info-card.is-visible,
+  .closing,
+  .closing.is-open,
+  .closing__card,
   .panel,
   .panel.is-open {
     transition-duration: 0.12s;
     transition-delay: 0s;
   }
 
-  /* Visible at once, as without reduced motion: focus can't move into a panel that is still hidden */
-  .panel.is-open {
+  /* Visible at once, as without reduced motion: focus can't move into something that is still hidden */
+  .panel.is-open,
+  .closing.is-open {
     transition-duration: 0.12s, 0s;
+  }
+
+  .info-card.is-visible {
+    transition-duration: 0.12s, 0.12s, 0s;
+  }
+
+  .nav__progress.is-ticking {
+    animation: none;
   }
 }

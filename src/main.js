@@ -1,5 +1,5 @@
 // App controller: renderer, the home puzzle (About, the projects, Contact), each project's own
-// puzzle, the moves between them (home <-> project) and hash routing (#/ and #/<slug>).
+// puzzle, the moves between them (home <-> project), reading progress and hash routing (#/ and #/<slug>).
 import * as THREE from 'three';
 import config from './config.js';
 import projects from './content/projects.js';
@@ -7,10 +7,13 @@ import { loadPhoto, placeholderPhoto, samplePhotoTopColor } from './puzzle/photo
 import { PuzzleView } from './puzzle/PuzzleView.js';
 import { createNav } from './ui/nav.js';
 import { createIntro } from './ui/intro.js';
-import { createOpenButton } from './ui/openButton.js';
+import { createInfoCard } from './ui/infoCard.js';
+import { createPageChips } from './ui/pageChips.js';
 import { createPanel } from './ui/panel.js';
+import { createClosingCard } from './ui/closingCard.js';
 import { createFader } from './ui/fader.js';
 import { createStepThrough } from './core/stepThrough.js';
+import { createProgress } from './core/progress.js';
 
 const theme = config.theme;
 const site = config.site;
@@ -26,10 +29,17 @@ const BASE_TITLE = document.title;
 const DIVE_TIMEOUT_MS = 3000;
 const STEP_MS = 3500; // the idle step-through: time on each project's name
 const STEP_MS_REDUCED = 5600; // the same with reduced motion, where pieces don't lift either
+const SEAM_FADE_MS = 1200; // newly read pieces' seams fading away
+const COMPLETE_FADE_MS = 1500; // the whole cut dissolving once every project is read
+const PHONE_MAX = 720; // px; at and below this width the panel is a bottom sheet (styles.css)
 const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+const coarsePointer = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
+// Which projects this browser has opened (and whether About and Contact have been)
+const progress = createProgress(PROJECTS.map((project) => project.slug));
 
 // Read by automated tests
 const state = (window.__portfolio = { ready: false, level: 'home', view: null, project: null });
+Object.defineProperty(state, 'progress', { enumerable: true, get: () => ({ read: progress.read, total: progress.total }) });
 
 // ---------- App state ----------
 let renderer = null;
@@ -50,6 +60,10 @@ let lastSize = { w: 0, h: 0 };
 let centreIndex = -1; // home piece whose name the centre text shows; -1 for homeIntro()
 let pointerIndex = -1; // home piece under the mouse; -1 for none
 let pointer = null; // where the mouse last moved over the canvas since the last drop, { x, y }; null for nowhere
+let navBottom = 0; // px; the info card and the page labels stay below this
+let seamsRead = 0; // how many projects the home seams show as read (the counter says the same)
+let seamsComplete = false; // whether the home seams show every project read
+let closingTimer = 0;
 
 // ---------- UI ----------
 applyTheme(theme);
@@ -66,23 +80,29 @@ const nav = createNav({
   onAbout: () => openPage(ABOUT_ITEM),
   onProjects: () => openProjectList(),
   onContact: () => openPage(CONTACT_ITEM),
+  onProgress: () => onProgressClick(),
 });
 const intro = createIntro();
-const openButton = createOpenButton({ onClick: onOpenClick });
+const chips = createPageChips([
+  { label: ABOUT_ITEM.title, icon: 'person' },
+  { label: CONTACT_ITEM.title, icon: 'mail' },
+]);
+const infoCard = createInfoCard({ onOpen: onOpenProject });
 const panel = createPanel({ onClose: onPanelClose });
+const closing = createClosingCard({ onRestart: startOver, onClose: onClosingClose });
 const skipList = createSkipList();
 // With nobody using the page, the centre text steps through the pieces' names, lighting each piece
 const stepThrough = createStepThrough({
   count: () => homeSteps().length,
   canRun: canStep,
   show: (step) => spotlight(step < 0 ? -1 : homeSteps()[step] ?? -1),
-  stepMs: () => (reducedMotion && reducedMotion.matches ? STEP_MS_REDUCED : STEP_MS),
+  stepMs: () => (prefersReducedMotion() ? STEP_MS_REDUCED : STEP_MS),
 });
 
-uiRoot.append(skipList.el, intro.el, openButton.el, fader.el, nav.el, panel.el);
+uiRoot.append(skipList.el, chips.el, intro.el, infoCard.el, closing.el, fader.el, nav.el, panel.el);
 document.getElementById('boot')?.remove();
 intro.set(homeIntro());
-openButton.hide();
+measureNav();
 
 state.open = (slug) => {
   const project = findProject(slug);
@@ -143,6 +163,8 @@ async function init() {
   wireView(homeView, 'home');
   active = homeView;
   level = 'home';
+  showSeams(0); // what this browser read on earlier visits, at once
+  updateCounter();
   if (fullPhoto) swapInFullPhoto(fullPhoto, photo);
 
   // Deep link straight into a project
@@ -199,7 +221,8 @@ function loop(now) {
   active.update(dt);
   renderer.render(active.scene, active.camera);
 
-  if (active.raisedIndex !== -1) placeOpenButton();
+  if (active.raisedIndex !== -1) placeInfoCard();
+  placeChips();
 
   if (!firstFrameDone) {
     firstFrameDone = true;
@@ -210,17 +233,37 @@ function loop(now) {
   }
 }
 
-function placeOpenButton() {
-  const anchor = active && active.getRaisedAnchor();
-  if (anchor) openButton.setPosition(canvasRect.left + anchor.x, canvasRect.top + anchor.y);
+function placeInfoCard() {
+  const box = active && active.getRaisedAnchor();
+  if (box) infoCard.follow(toViewport(box));
+}
+
+// The About and Contact labels sit on their pieces at home while nothing is raised
+function placeChips() {
+  const on = state.ready && level === 'home' && !!homeView && active === homeView && !transitioning && homeView.raisedIndex === -1;
+  chips.setVisible(on);
+  if (!on) return;
+  const centre = (item) => {
+    const point = homeView.getPieceCentre(homePiece(item));
+    return point && { x: canvasRect.left + point.x, y: canvasRect.top + point.y };
+  };
+  chips.place([centre(ABOUT_ITEM), centre(CONTACT_ITEM)], navBottom + 6);
 }
 
 // ---------- Input ----------
 function bindCanvas() {
   canvas.addEventListener('click', (event) => {
     if (!active || transitioning) return;
+    if (closing.isOpen()) {
+      closing.close();
+      return;
+    }
     if (panel.isOpen()) {
-      panel.close();
+      // In a project, a section's piece moves the reading there; anything else closes the panel
+      const index = level === 'project' ? active.pick(event.clientX, event.clientY, canvas.getBoundingClientRect()) : -1;
+      if (index === -1) panel.close();
+      else if (index === active.raisedIndex) showChapter(index);
+      else active.raise(index);
       return;
     }
     active.click(event.clientX, event.clientY, canvas.getBoundingClientRect());
@@ -269,6 +312,11 @@ function bindGlobal() {
 
 function onKeyDown(event) {
   if (event.key !== 'Escape') return;
+  if (closing.isOpen()) {
+    event.preventDefault();
+    closing.close();
+    return;
+  }
   if (panel.isOpen()) {
     event.preventDefault();
     panel.close();
@@ -292,19 +340,23 @@ function onResize() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.setSize(w, h);
   updateCanvasRect();
+  measureNav();
   if (active) {
     active.resize(w, h);
     if (active === homeView) homeSize = { w, h };
   }
-  // A resize drops the raised piece, so reset the UI that follows it
+  // A resize that changes the screen's shape drops the raised piece, so reset the UI that follows it
   if (!transitioning) {
-    openButton.hide();
-    if (homeView && active === homeView && homeView.raisedIndex === -1) {
+    const raised = active ? active.raisedIndex : -1;
+    if (raised === -1) infoCard.hide();
+    else if (level === 'home') showInfoCard(active.getItem(raised));
+    if (homeView && active === homeView && raised === -1) {
       homeView.highlight(-1);
       pointerIndex = -1;
       resetCentre(homeIntro());
     }
-    if (!panel.isOpen()) intro.show();
+    if (!panel.isOpen() && !closing.isOpen() && raised === -1) intro.show();
+    syncInset();
   }
 }
 
@@ -312,28 +364,27 @@ function onResize() {
 function wireView(view, kind) {
   view.on('raise', (index, item) => {
     if (view !== active || transitioning) return;
+    closing.close();
     intro.hide();
+    if (kind === 'project') showChapter(index);
     // About and Contact have no puzzle of their own: their panel opens as the piece rises
-    if (kind === 'home' && isPage(item)) {
-      showPage(item);
-      return;
-    }
-    if (panel.isOpen()) return;
-    openButton.show(kind === 'home' ? 'Open project' : 'Open section');
-    placeOpenButton();
+    else if (isPage(item)) showPage(item);
+    else showInfoCard(item);
+    syncInset();
   });
 
   view.on('drop', () => {
     if (view !== active || transitioning) return;
     if (view.raisedIndex === -1) {
       pointer = null;
-      openButton.hide();
+      infoCard.hide();
       if (kind === 'home') {
         pointerIndex = -1; // a still mouse names nothing until it moves again
         resetCentre(homeIntro());
       }
-      if (!panel.isOpen()) intro.show();
+      if (!panel.isOpen() && !closing.isOpen()) intro.show();
     }
+    syncInset();
   });
 
   // A mouse that moved while the camera swung back was picked against a moving camera, so pick again
@@ -342,45 +393,92 @@ function wireView(view, kind) {
   });
 }
 
-function onOpenClick() {
-  if (!active || transitioning) return;
-  const index = active.raisedIndex;
-  if (index < 0) return;
-  if (level === 'home') {
-    const project = active.getItem(index)?.project;
-    if (project) openProject(project, { dive: true, push: true });
-  } else {
-    openSection(index);
-  }
+// The card beside a raised project piece at home, on the side where the risen piece leaves room
+function showInfoCard(item) {
+  const project = item && item.project;
+  if (!project || !homeView || panel.isOpen()) return;
+  const settled = homeView.getRaisedAnchor({ settled: true });
+  infoCard.show(projectCard(project), { settled: settled && toViewport(settled), top: navBottom + 8 });
+  placeInfoCard();
 }
 
-function openSection(index) {
-  const project = currentProject;
-  const section = project && Array.isArray(project.sections) ? project.sections[index] : null;
-  if (!section) return;
-  openButton.hide();
-  panel.open({
-    eyebrow: project.title || '',
-    title: section.title || '',
-    body: toList(section.body),
-    bullets: toList(section.bullets),
-    links: Array.isArray(section.links) ? section.links : [],
-    image: section.image ? assetUrl(project, section.image) : null,
-  });
+function onOpenProject() {
+  if (!active || transitioning || level !== 'home') return;
+  const index = active.raisedIndex;
+  const project = index >= 0 ? active.getItem(index)?.project : null;
+  if (project) openProject(project, { dive: true, push: true });
+}
+
+// Every panel opens through here: the centre text and the cards make way, and on wide screens the
+// raised piece moves clear of the panel
+function openPanel(data) {
+  closing.close();
+  infoCard.hide();
+  intro.hide();
+  panel.open(data);
+  syncInset();
 }
 
 function onPanelClose() {
   if (transitioning) return;
-  if (active && active.raisedIndex !== -1) {
-    if (level === 'project') {
-      openButton.show('Open section');
-      placeOpenButton();
-    } else if (isPage(active.getItem(active.raisedIndex))) {
-      active.drop(); // About and Contact have nothing more to show once their panel closes
-    }
-  } else {
-    intro.show();
-  }
+  // A section's piece, or About's or Contact's, has nothing more to show once its panel closes
+  if (active && active.raisedIndex !== -1) active.drop();
+  else if (!closing.isOpen()) intro.show();
+  syncInset();
+}
+
+// On wide screens the panel covers the right of the screen, so the scene moves left to keep the raised
+// piece beside it. Phones get the panel as a bottom sheet, which leaves no room to move into.
+function syncInset() {
+  if (!active) return;
+  const wide = window.innerWidth > PHONE_MAX;
+  active.setViewInset({ right: wide && panel.isOpen() && active.raisedIndex !== -1 ? panel.el.offsetWidth : 0 });
+}
+
+// ---------- A project's sections, as chapters ----------
+// One click on a section's piece raises it and opens the panel at that section; with the panel open, it
+// scrolls there instead
+function showChapter(index) {
+  if (!currentProject) return;
+  if (panel.isOpen() && panel.showChapter(index)) return;
+  openPanel(chaptersPanel(currentProject, index));
+}
+
+// From the keyboard list: the same as clicking the section's piece
+function openSection(index) {
+  if (transitioning || level !== 'project' || !projectView || active !== projectView) return;
+  if (projectView.raisedIndex === index) showChapter(index);
+  else projectView.raise(index);
+}
+
+// The panel says which section is being read; its piece rises, so the puzzle follows the reading
+function onChapterRead(index) {
+  if (transitioning || level !== 'project' || !projectView || active !== projectView) return;
+  if (projectView.raisedIndex !== index) projectView.raise(index);
+}
+
+function chaptersPanel(project, start) {
+  const sections = Array.isArray(project.sections) ? project.sections : [];
+  const next = PROJECTS[PROJECTS.indexOf(project) + 1] || null;
+  return {
+    eyebrow: projectMeta(project) || projectNumber(project),
+    title: project.title || project.slug,
+    lead: project.hook || '',
+    links: Array.isArray(project.links) ? project.links : [],
+    chapters: sections.map((section) => ({
+      title: section.title || '',
+      body: toList(section.body),
+      bullets: toList(section.bullets),
+      links: Array.isArray(section.links) ? section.links : [],
+      image: section.image ? assetUrl(project, section.image) : null,
+    })),
+    start,
+    onChapter: onChapterRead,
+    end: {
+      next: next ? { title: next.title || next.slug, href: `#/${encodeURIComponent(next.slug)}` } : null,
+      back: { label: 'Back to all projects', href: '#/' },
+    },
+  };
 }
 
 // ---------- About and Contact ----------
@@ -399,9 +497,9 @@ function openPage(item) {
 }
 
 function showPage(item) {
-  openButton.hide();
-  intro.hide();
-  panel.open(item === ABOUT_ITEM ? aboutPanel() : contactPanel());
+  openPanel(item === ABOUT_ITEM ? aboutPanel() : contactPanel());
+  // Opening About or Contact wears its seams away too, but doesn't count toward progress
+  if (progress.addPage(pageKey(item)) && level === 'home') showSeams(SEAM_FADE_MS);
 }
 
 function aboutPanel() {
@@ -440,9 +538,7 @@ function openProjectList() {
     pointerIndex = -1;
     resetCentre(homeIntro());
   }
-  openButton.hide();
-  intro.hide();
-  panel.open({
+  openPanel({
     eyebrow: 'Portfolio',
     title: 'Projects',
     entries: PROJECTS.map((project) => ({
@@ -450,8 +546,89 @@ function openProjectList() {
       text: project.hook || '',
       href: `#/${encodeURIComponent(project.slug)}`,
       current: level === 'project' && currentProject === project,
+      read: progress.has(project.slug),
     })),
   });
+}
+
+// ---------- Progress ----------
+// The home seams show a snapshot of progress, taken here: edges wear away as the pieces either side are
+// read (blank pieces count as read from the start), and all of them once every project is
+function showSeams(ms) {
+  if (!homeView) return;
+  const read = new Set(PROJECTS.filter((project) => progress.has(project.slug)).map((project) => project.slug));
+  const pages = new Set(['about', 'contact'].filter((key) => progress.hasPage(key)));
+  seamsRead = read.size;
+  seamsComplete = progress.complete;
+  homeView.setSeams(
+    {
+      isRead: (item) => !item || (isPage(item) ? pages.has(pageKey(item)) : read.has(item.project.slug)),
+      complete: seamsComplete,
+    },
+    { ms }
+  );
+}
+
+// Back home: the projects read since home last showed wear their seams away, and the counter ticks up.
+// Reading the last one dissolves the whole cut, and then the closing card fades in.
+function revealProgress() {
+  const finished = progress.complete && !seamsComplete;
+  showSeams(finished ? COMPLETE_FADE_MS : SEAM_FADE_MS);
+  updateCounter();
+  if (!finished) return;
+  clearTimeout(closingTimer);
+  closingTimer = setTimeout(() => {
+    if (level === 'home' && !transitioning && !panel.isOpen() && homeView.raisedIndex === -1) openClosing();
+  }, prefersReducedMotion() ? 0 : COMPLETE_FADE_MS);
+}
+
+// "N / M read" in the nav, matching the home seams; shown on the home level only
+function updateCounter() {
+  nav.setProgress({ read: seamsRead, total: progress.total, visible: level === 'home' });
+}
+
+// The counter: the list of projects, or once all are read, the closing card again
+function onProgressClick() {
+  if (transitioning || level !== 'home' || !homeView) return;
+  if (!seamsComplete) {
+    openProjectList();
+    return;
+  }
+  panel.close();
+  homeView.drop();
+  homeView.highlight(-1);
+  openClosing();
+}
+
+function openClosing() {
+  clearTimeout(closingTimer);
+  infoCard.hide();
+  intro.hide();
+  closing.open({ eyebrow: `${progress.read} / ${progress.total} read`, links: closingLinks() });
+}
+
+function onClosingClose() {
+  if (!transitioning && !panel.isOpen() && (!active || active.raisedIndex === -1)) intro.show();
+}
+
+// The contact details config.js has, in one quiet line; without any, the Contact page
+function closingLinks() {
+  const value = (key) => String(contact[key] || '').trim();
+  const links = [];
+  if (value('email')) links.push({ label: 'Email', href: `mailto:${value('email')}` });
+  if (value('linkedin')) links.push({ label: 'LinkedIn', href: value('linkedin'), external: true });
+  if (value('github')) links.push({ label: 'GitHub', href: value('github'), external: true });
+  if (value('resume')) links.push({ label: 'Résumé', href: value('resume'), external: true });
+  return links.length ? links : [{ label: 'Get in touch', onClick: () => openPage(CONTACT_ITEM) }];
+}
+
+// Start over: this browser forgets what was read, and the cut comes back
+function startOver() {
+  progress.clear();
+  closing.close();
+  if (level === 'home') showSeams(SEAM_FADE_MS);
+  updateCounter();
+  skipList.render();
 }
 
 // ---------- Levels ----------
@@ -459,7 +636,9 @@ async function openProject(project, { dive = true, push = true } = {}) {
   if (transitioning || !renderer || !homeView || !project) return;
   transitioning = true;
   if (canvas) canvas.style.cursor = '';
-  openButton.hide();
+  clearTimeout(closingTimer);
+  infoCard.hide();
+  closing.close();
   panel.close();
   try {
     if (dive && active && active.raisedIndex !== -1) {
@@ -489,6 +668,7 @@ async function openProject(project, { dive = true, push = true } = {}) {
 async function goHome({ push = true } = {}) {
   if (transitioning || !renderer || !homeView) return;
   if (level === 'home') {
+    closing.close();
     panel.close();
     if (active && active.raisedIndex !== -1) active.drop();
     if (push) setHash(null);
@@ -496,7 +676,7 @@ async function goHome({ push = true } = {}) {
   }
   transitioning = true;
   if (canvas) canvas.style.cursor = '';
-  openButton.hide();
+  infoCard.hide();
   panel.close();
   try {
     await fader.to(1, 380);
@@ -505,6 +685,7 @@ async function goHome({ push = true } = {}) {
     await nextFrame();
     await nextFrame();
     await fader.to(0, 560);
+    revealProgress();
   } catch (err) {
     console.error('[portfolio] Could not return home', err);
     await fader.to(0, 300);
@@ -560,11 +741,13 @@ async function enterProject(project) {
 
   active = projectView;
   level = 'project';
+  progress.add(project.slug); // opening a project counts as reading it, through a shared link too
   stepThrough.stop();
   nav.setTrail(project.title || project.slug);
+  updateCounter();
   resetCentre(projectIntro(project));
   intro.show();
-  openButton.hide();
+  infoCard.hide();
   skipList.render();
   document.title = `${project.title || project.slug} — ${site.name}`;
   publish();
@@ -582,10 +765,11 @@ function enterHome() {
   active = homeView;
   level = 'home';
   nav.setTrail(null);
+  updateCounter(); // the count the seams show; revealProgress() moves both on
   pointerIndex = -1;
   resetCentre(homeIntro());
   intro.show();
-  openButton.hide();
+  infoCard.hide();
   skipList.render();
   document.title = BASE_TITLE;
   stepThrough.start();
@@ -661,6 +845,13 @@ function createSkipList() {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = entry.label;
+      if (entry.read) {
+        const mark = document.createElement('span');
+        mark.className = 'skip-list__read';
+        mark.textContent = 'Read';
+        button.append(' ', mark);
+        button.setAttribute('aria-label', `${entry.label}, read`);
+      }
       if (entry.current) button.setAttribute('aria-current', 'page');
       button.addEventListener('click', entry.onClick);
       if (entry.onFocus) button.addEventListener('focus', entry.onFocus);
@@ -706,6 +897,7 @@ function createSkipList() {
         PROJECTS.map((project, i) => ({
           label: project.hook ? `${project.title} — ${project.hook}` : project.title || project.slug,
           current: level === 'project' && currentProject === project,
+          read: progress.has(project.slug),
           onClick: () => {
             if (level === 'project' && currentProject === project) return;
             openProject(project, { dive: false, push: true });
@@ -737,7 +929,7 @@ function resetCentre(content) {
 // Lights a home piece the way the mouse does and names it in the centre; -1 for neither
 function spotlight(index) {
   if (!homeView || active !== homeView) return;
-  const lift = !(reducedMotion && reducedMotion.matches);
+  const lift = !prefersReducedMotion();
   setCentre(homeView.highlight(index, { lift }) ? index : -1);
 }
 
@@ -750,6 +942,7 @@ function canStep() {
     !transitioning &&
     homeView.raisedIndex === -1 &&
     !panel.isOpen() &&
+    !closing.isOpen() &&
     !document.hidden &&
     pointerIndex === -1 &&
     !skipList.el.contains(document.activeElement)
@@ -758,26 +951,62 @@ function canStep() {
 
 // ---------- Helpers ----------
 function homeIntro() {
-  return { eyebrow: 'Portfolio', title: site.name, subtitle: site.tagline, hint: site.hint };
+  const touch = !!coarsePointer && coarsePointer.matches;
+  return { eyebrow: 'Portfolio', title: site.name, subtitle: site.tagline, hint: (touch && site.hintTouch) || site.hint };
 }
 
 // A home piece's text: About's or Contact's heading, or a project's name, numbered (unless the name is
 // already the number)
 function pieceIntro(index) {
   const item = homeView ? homeView.getItem(index) : null;
-  if (isPage(item)) return { ...pageHeading(item), subtitle: '', hint: 'Click to open' };
+  if (isPage(item)) return { ...pageHeading(item), subtitle: '', hint: `${pressWord()} to open` };
   const project = item ? item.project : null;
   const title = String((project && (project.title || project.slug)) || '');
-  const number = `Project ${String(PROJECTS.indexOf(project) + 1).padStart(2, '0')}`;
+  const number = projectNumber(project);
   const eyebrow = title.trim().toLowerCase() === number.toLowerCase() ? 'Portfolio' : number;
-  return { eyebrow, title, subtitle: '', hint: 'Click to open' };
+  return { eyebrow, title, subtitle: '', hint: `${pressWord()} to open` };
 }
 
 function projectIntro(project) {
   const eyebrow = [project.title, project.year]
     .filter((part) => part != null && String(part).trim() !== '')
     .join(' · ');
-  return { eyebrow, title: project.title || project.slug, subtitle: project.hook || '', hint: 'Click a piece to see each part' };
+  return { eyebrow, title: project.title || project.slug, subtitle: project.hook || '', hint: `${pressWord()} a piece to see each part` };
+}
+
+// "Tap" on touch screens, "Click" elsewhere
+function pressWord() {
+  return coarsePointer && coarsePointer.matches ? 'Tap' : 'Click';
+}
+
+// "Project 03": its place in the list
+function projectNumber(project) {
+  return `Project ${String(PROJECTS.indexOf(project) + 1).padStart(2, '0')}`;
+}
+
+// What the info card says about a raised project
+function projectCard(project) {
+  const area = areaOf(project);
+  return {
+    color: area ? area.color : '',
+    meta: projectMeta(project) || projectNumber(project),
+    title: project.title || project.slug,
+    text: project.hook || '',
+    tags: toList(project.tags),
+    action: 'Open project',
+  };
+}
+
+// "Finance · 2025": a project's area and year, leaving out either when unset
+function projectMeta(project) {
+  const area = areaOf(project);
+  return [area && area.label, project.year].filter((part) => part != null && part !== false && String(part).trim() !== '').join(' · ');
+}
+
+// The project's area in config.areas ({ label, color }), or null
+function areaOf(project) {
+  const areas = config.areas || {};
+  return project && Object.prototype.hasOwnProperty.call(areas, project.area) ? areas[project.area] : null;
 }
 
 function toHomeItem(project) {
@@ -787,6 +1016,11 @@ function toHomeItem(project) {
 // About and Contact are pages of their own, not projects
 function isPage(item) {
   return item === ABOUT_ITEM || item === CONTACT_ITEM;
+}
+
+// How progress remembers each page
+function pageKey(item) {
+  return item === ABOUT_ITEM ? 'about' : 'contact';
 }
 
 // Their eyebrow and title, for the centre text and the panel alike
@@ -834,6 +1068,10 @@ function findProject(slug) {
   return PROJECTS.find((project) => project.slug === slug) || null;
 }
 
+function prefersReducedMotion() {
+  return !!reducedMotion && reducedMotion.matches;
+}
+
 function viewport() {
   return { w: Math.max(1, window.innerWidth), h: Math.max(1, window.innerHeight) };
 }
@@ -842,6 +1080,20 @@ function updateCanvasRect() {
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
   canvasRect = { left: rect.left, top: rect.top };
+}
+
+// A box in canvas px -> viewport px
+function toViewport(box) {
+  return {
+    left: canvasRect.left + box.left,
+    right: canvasRect.left + box.right,
+    top: canvasRect.top + box.top,
+    bottom: canvasRect.top + box.bottom,
+  };
+}
+
+function measureNav() {
+  navBottom = nav.el.getBoundingClientRect().bottom;
 }
 
 function publish() {

@@ -5,6 +5,7 @@ export default {
     title: 'Personal portfolio',
     tagline: 'Technical and personal work, one piece at a time.',
     hint: 'Click a piece to explore',
+    hintTouch: 'Tap a piece to explore', // the same on touch screens
   },
 
   // The first piece of the home puzzle. The bio is placeholder text: write your own.
