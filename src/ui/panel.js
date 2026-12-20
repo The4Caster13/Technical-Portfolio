@@ -288,6 +288,8 @@ export function createPanel({ onClose = () => {} } = {}) {
     open = false;
     el.classList.remove('is-open');
     el.setAttribute('aria-hidden', 'true');
+    // The page reacts first (a raised About or Contact piece drops), so the focus coming back can show its piece
+    onClose();
     const restore = lastFocus;
     lastFocus = null;
     if (el.contains(document.activeElement)) {
@@ -295,7 +297,6 @@ export function createPanel({ onClose = () => {} } = {}) {
       else document.activeElement.blur();
     }
     el.inert = true;
-    onClose();
   }
 
   return { el, open: openPanel, close, isOpen: () => open };

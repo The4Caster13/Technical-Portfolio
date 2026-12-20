@@ -280,7 +280,9 @@ export class PuzzleView extends Emitter {
   drop() {
     if (this._busy || this._disposed || this.raisedIndex === -1) return;
     this._lower(this._pieces[this.raisedIndex]);
-    this._moveCamera(this._restPose(), this.settings.cameraMs, ease.inOutCubic);
+    this._moveCamera(this._restPose(), this.settings.cameraMs, ease.inOutCubic).then((arrived) => {
+      if (arrived && this.raisedIndex === -1 && !this._busy) this.emit('rest');
+    });
   }
 
   // Bottom-centre just under the raised piece, in CSS px relative to the canvas.

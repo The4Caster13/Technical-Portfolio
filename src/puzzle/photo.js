@@ -243,7 +243,8 @@ export function makePlaceholderCanvas({ width = 2400, height = 1500, label = '',
     g.fillStyle = 'rgba(255, 255, 255, 0.72)';
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    // Two short lines inside the middle quarter, so the note stays visible on a phone crop
+    // Two short lines inside the middle quarter and above 80% of the height, so the note stays
+    // visible on a phone crop and on an ultrawide one
     const str = String(label);
     const cut = str.indexOf(': ');
     const lines = cut > 0 ? [str.slice(0, cut + 1), str.slice(cut + 2)] : [str];
@@ -256,7 +257,7 @@ export function makePlaceholderCanvas({ width = 2400, height = 1500, label = '',
       g.font = `500 ${size}px "Inter", system-ui, sans-serif`;
     }
     const lh = size * 1.35;
-    const y0 = height * 0.955 - (lines.length - 1) * lh;
+    const y0 = height * 0.8 - (lines.length - 1) * lh;
     lines.forEach((l, i) => g.fillText(l, width / 2, y0 + i * lh));
   }
   return canvas;

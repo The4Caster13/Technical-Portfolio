@@ -4,7 +4,8 @@
 //
 // Shape of a project:
 // {
-//   slug: 'project-01',        // also the folder name in images/projects/ (cover.jpg goes there)
+//   slug: 'project-01',        // also the folder name in images/projects/ (its photos go there)
+//   cover: 'cover.jpg',        // the photo in that folder for its own puzzle; '' shows a drawn placeholder
 //   title: 'Project 01',       // printed on the piece's side when it's lifted
 //   hook: 'One line',          // printed next to the title
 //   tags: ['Python', 'API'],   // printed on the left and right sides
@@ -76,6 +77,7 @@ const placeholderProject = (n) => {
   const id = String(n).padStart(2, '0');
   return {
     slug: `project-${id}`,
+    cover: '',
     title: `Project ${id}`,
     hook: 'Your one-line hook goes here',
     tags: ['Tag one', 'Tag two'],
@@ -89,6 +91,7 @@ const placeholderProject = (n) => {
 export default [
   {
     slug: 'project-01',
+    cover: '',
     title: 'Project 01',
     hook: 'Your one-line hook goes here',
     tags: ['Tag one', 'Tag two'],

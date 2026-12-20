@@ -49,6 +49,7 @@ let lastFrameTime = 0;
 let lastSize = { w: 0, h: 0 };
 let centreIndex = -1; // home piece whose name the centre text shows; -1 for homeIntro()
 let pointerIndex = -1; // home piece under the mouse; -1 for none
+let pointer = null; // where the mouse last moved over the canvas since the last drop, { x, y }; null for nowhere
 
 // ---------- UI ----------
 applyTheme(theme);
@@ -227,21 +228,27 @@ function bindCanvas() {
 
   canvas.addEventListener('pointermove', (event) => {
     if (!active || transitioning || event.pointerType === 'touch') return;
-    const index = active.hover(event.clientX, event.clientY, canvas.getBoundingClientRect());
-    canvas.style.cursor = index >= 0 ? 'pointer' : '';
-    // At home, the centre text names the piece under the mouse
-    if (active === homeView && active.raisedIndex === -1) {
-      pointerIndex = index;
-      setCentre(index);
-    }
+    pointer = { x: event.clientX, y: event.clientY };
+    pointAt(pointer);
   });
 
   canvas.addEventListener('pointerleave', () => {
     if (active && !transitioning) active.hover(-1e6, -1e6, canvas.getBoundingClientRect());
     canvas.style.cursor = '';
+    pointer = null;
     pointerIndex = -1;
     if (homeView && active === homeView && !transitioning && active.raisedIndex === -1) setCentre(-1);
   });
+}
+
+// The piece under the mouse lifts and takes the pointer cursor; at home, the centre text names it
+function pointAt({ x, y }) {
+  const index = active.hover(x, y, canvas.getBoundingClientRect());
+  canvas.style.cursor = index >= 0 ? 'pointer' : '';
+  if (active === homeView && active.raisedIndex === -1) {
+    pointerIndex = index;
+    setCentre(index);
+  }
 }
 
 function bindGlobal() {
@@ -319,6 +326,7 @@ function wireView(view, kind) {
   view.on('drop', () => {
     if (view !== active || transitioning) return;
     if (view.raisedIndex === -1) {
+      pointer = null;
       openButton.hide();
       if (kind === 'home') {
         pointerIndex = -1; // a still mouse names nothing until it moves again
@@ -326,6 +334,11 @@ function wireView(view, kind) {
       }
       if (!panel.isOpen()) intro.show();
     }
+  });
+
+  // A mouse that moved while the camera swung back was picked against a moving camera, so pick again
+  view.on('rest', () => {
+    if (view === active && !transitioning && pointer) pointAt(pointer);
   });
 }
 
@@ -505,13 +518,17 @@ async function goHome({ push = true } = {}) {
 async function enterProject(project) {
   const index = PROJECTS.indexOf(project);
   const folder = `${config.projectPhoto.folder}${project.slug}/`;
-  const photo = await loadPhoto({
-    folder,
-    baseName: config.projectPhoto.baseName,
-    extensions: config.projectPhoto.extensions,
-    placeholderLabel: `Add a cover photo: ${folder}${config.projectPhoto.baseName}.jpg`,
-    hue: (18 + Math.max(0, index) * 47) % 360,
-  });
+  const cover = String(project.cover || '').trim();
+  const hue = (18 + Math.max(0, index) * 47) % 360;
+  // With no cover named, nothing is requested, so a project without a photo logs no failed requests
+  const photo = cover
+    ? await loadPhoto({
+        folder,
+        ...splitFileName(cover, config.projectPhoto.extensions),
+        placeholderLabel: `Cover photo not found: ${folder}${cover}`,
+        hue,
+      })
+    : placeholderPhoto({ label: 'No cover photo yet: set cover in src/content/projects.js', hue });
 
   const sections = Array.isArray(project.sections) ? project.sections : [];
   const { w, h } = viewport();

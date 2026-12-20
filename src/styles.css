@@ -1067,4 +1067,9 @@ button {
     transition-duration: 0.12s;
     transition-delay: 0s;
   }
+
+  /* Visible at once, as without reduced motion: focus can't move into a panel that is still hidden */
+  .panel.is-open {
+    transition-duration: 0.12s, 0s;
+  }
 }

@@ -19,7 +19,7 @@ src/puzzle/PuzzleView.js   scene, camera, picking, lift / tilt / zoom
 src/ui/*.js                nav, intro text, open button, side panel (sections, About, Contact), fader
 src/styles.css
 images/background/         main photo (background.webp / .jpg / ...) and its small preview (background-preview.jpg)
-images/projects/<slug>/    cover photo for each project's own puzzle (cover.jpg / ...)
+images/projects/<slug>/    cover photo for each project's own puzzle (the file its cover field names)
 vendor/three/              three.module.js + three.core.js (r187)
 scripts/serve.mjs          local static server
 ```
@@ -121,7 +121,7 @@ export class PuzzleView extends Emitter {
   dispose()                                    // frees what it created (NOT the texture or renderer)
 }
 ```
-- Events: `'raise' (index, item)`, `'drop' (index)`, `'settle' (index)` when the camera finishes moving to a raised piece.
+- Events: `'raise' (index, item)`, `'drop' (index)`, `'settle' (index)` when the camera finishes moving to a raised piece, `'rest'` when it finishes moving back after `drop()`.
 - `items` in reading order; `items[i]` = `{ title, hook, tags }` (other fields are kept, and `getItem` returns the same object), or null/undefined for an inert piece (click gives a tiny bounce, no events).
 - `pieceCount` sizes the grid (`computeGrid`'s `count` path): the items fill the first `pieceCount` pieces and the rest are blank. With `pinLast`, the last item takes the last piece instead, so the blanks sit just before it (the home puzzle keeps Contact bottom-right this way).
 - `settings` = `config.puzzle` merged with `config.projectPuzzle` for inner puzzles; `theme` = `config.theme`.
@@ -145,7 +145,7 @@ export class PuzzleView extends Emitter {
   - Screen readers get a visually hidden copy that only `set` changes (the copy on screen is aria-hidden), so the step-through never changes the page's heading under them.
   - Titles over 14 characters get `.intro__title--long`, and over 24 `.intro__title--longer`: a size smaller each.
 - `openButton.js`: `createOpenButton({ onClick })` -> `{ el, show(label), hide(), setPosition(x, y) }`. Pill button whose top-centre sits at (x, y) CSS px (plus a small gap), clamped inside the viewport.
-- `panel.js`: `createPanel({ onClose })` -> `{ el, open({ eyebrow, title, body: string[], bullets?: string[], contacts?, entries?, links?: [{ label, url }], note?, image? }), close(), isOpen() }`. Side panel on desktop, bottom sheet on phones. Order: image, body, bullets, contacts, entries, links, note.
+- `panel.js`: `createPanel({ onClose })` -> `{ el, open({ eyebrow, title, body: string[], bullets?: string[], contacts?, entries?, links?: [{ label, url }], note?, image? }), close(), isOpen() }`. Side panel on desktop, bottom sheet on phones. Order: image, body, bullets, contacts, entries, links, note. Opening moves focus to its close button; with reduced motion the panel slides in over 0.12 s but is visible at once, because focus can't move into a panel that is still hidden. `close()` calls `onClose` before it gives focus back to whatever had it, so the page has dropped a raised About or Contact piece by the time a keyboard-list entry gets focus back and lights it.
   - `contacts`: rows of `{ label, text, href, external?, copy? }` (a link; `external` opens a new tab with an arrow icon; `copy` adds a Copy button that writes it to the clipboard and announces "Copied" through a hidden `role="status"`, shown only where `navigator.clipboard` exists) or `{ label, missing }` (a muted reminder instead of a link).
   - `entries`: links of `{ title, text?, href, current? }`, each a title over a line of text (the nav's list of projects). `current` marks one with `aria-current` and a "You're here" label, and choosing it only closes the panel.
   - `note`: `{ title, body?, bullets? }`, a titled block under a rule at the end (About's "How this site was built").
@@ -156,7 +156,7 @@ export class PuzzleView extends Emitter {
 2. Start the home photo downloading, then await fonts (`document.fonts.load` for the theme fonts, 2.5 s timeout) so canvas text uses them.
 3. Build the home PuzzleView with `items = [about, ...projects, contact]`, `pieceCount = projects.length + 2` and `pinLast: true`, so every project has a piece on every screen shape, About is the top-left piece, Contact the bottom-right, and any blank pieces sit just before Contact. Project items are `{ project, title, hook, tags }`; About's is `{ title: 'About me', hook: config.about.title }` and Contact's `{ title: 'Contact', hook: config.contact.title }`, told apart by identity. If `config.photo.preview` names a file that loads (`'background-preview.jpg'`: that file only; a bare name tries `config.photo.extensions`), the view starts with that small copy, and the full photo (`config.photo.baseName` + `extensions`, requested at the same time) replaces it via `setTexture` once loaded and decoded; the preview texture is then disposed. Without a preview, the view waits for the full photo; with neither, it uses `placeholderPhoto`. `window.__portfolio.photo` = `{ width, height, preview }` of the photo on screen.
 4. One rAF loop: `active.update(dt)`, render `active.scene` / `active.camera`, place the open button at `active.getRaisedAnchor()`.
-5. Canvas pointer events -> active view (`click`; `hover` sets cursor: pointer). At home, the hovered piece also drives the centre text (item 7).
+5. Canvas pointer events -> active view (`click`; `hover` sets cursor: pointer). At home, the hovered piece also drives the centre text (item 7). A mouse that moves while the camera swings back after a drop was picked against a moving camera, so on 'rest' its last position is picked again.
 6. Home level: 'raise' -> intro.hide() (fading out with the text it had), openButton.show('Open project'); 'drop' -> centre text back to `homeIntro()` at once, intro.show(), openButton.hide().
    - About and Contact have no puzzle of their own: their 'raise' opens their panel straight away, with no Open button, and closing that panel drops the piece.
    - About's panel: eyebrow 'About me', `config.about.title`, the bio, then `config.about.built` as the note. Contact's: eyebrow 'Get in touch', `config.contact.title`, then rows for Email (a mailto link in the same tab, plus Copy), LinkedIn, GitHub and Résumé (new tabs). An empty field shows "Add your … in src/config.js" instead.
@@ -165,14 +165,14 @@ export class PuzzleView extends Emitter {
    - Focusing an entry in the keyboard list does the same, through `homeView.highlight`.
    - With no input, `createStepThrough` walks the pieces that have an item, in reading order (About, the projects, Contact): the name for 4 s after the home level is entered, then each piece for 3.5 s, then the name for 4 s before the next round. With reduced motion, 5.6 s per piece and no lift.
    - Any pointer move, pointer down, key or wheel pauses it for 4 s. It doesn't step while a piece is raised, the mouse rests on a piece, focus is in the keyboard list, a transition runs or the tab is hidden. Entering a project stops it.
-8. Open project: `await view.diveIn()` -> `fader.to(1)` -> load `images/projects/<slug>/cover.*` -> project PuzzleView (items = sections -> `{ title, hook: peek, tags: [] }`, `pieceCount = sections.length`, settings = `{ ...config.puzzle, ...config.projectPuzzle }`) -> nav.setTrail(title), intro.set(project) -> `fader.to(0)`. Route `#/<slug>`.
+8. Open project: `await view.diveIn()` -> `fader.to(1)` -> load the file the project's `cover` names from `images/projects/<slug>/` (a bare name tries `config.projectPhoto.extensions`; an empty `cover` draws the placeholder without a request, so a project with no photo logs no failed requests) -> project PuzzleView (items = sections -> `{ title, hook: peek, tags: [] }`, `pieceCount = sections.length`, settings = `{ ...config.puzzle, ...config.projectPuzzle }`) -> nav.setTrail(title), intro.set(project) -> `fader.to(0)`. Route `#/<slug>`.
 9. Project level: button 'Open section' -> panel.open(section). The nav's Home / wordmark / browser back -> `fader.to(1)` -> dispose project view and its texture -> home `view.reset()` -> nav.setTrail(null) -> `fader.to(0)`. On the home level, Home just drops the raised piece.
 10. Resize (debounced 150 ms) -> renderer.setSize + active.resize. At home with nothing raised, the spotlight and the centre text go back to the name.
 11. Esc closes the panel, otherwise drops the raised piece. Loading with `#/<slug>` opens that project directly. A visually hidden list for keyboard and screen-reader users: "About and contact" (About me, Contact), then the projects. At home, About me and Contact raise their piece, which opens the panel; inside a project they open the panel only.
 12. The nav's links: Home -> `goHome()`. About and Contact -> the same as in the keyboard list. Projects -> the panel lists every project (title and hook, each a link to `#/<slug>`, so the route change opens it; inside a project, that project is marked). Opening the list at home drops a raised piece and clears a lit one, so closing it brings back the name. The keyboard list comes before the nav in the Tab order.
 
 ### src/content/projects.js
-`export default [{ slug, title, hook, tags: [], area, year, links: [{ label, url }], sections: [{ id, title, peek, body: [], bullets?: [], links?: [], image? }] }]`. 15 placeholders (`project-01` ... `project-15`), 6 sections each: Overview, Problem, How it works, Tech stack, Results, Links. `area` is 'finance', 'code' or 'hobby'; the placeholders take turns.
+`export default [{ slug, cover, title, hook, tags: [], area, year, links: [{ label, url }], sections: [{ id, title, peek, body: [], bullets?: [], links?: [], image? }] }]`. `cover` is a file name in `images/projects/<slug>/`, such as `'cover.jpg'`, or `''` for the drawn placeholder. 15 placeholders (`project-01` ... `project-15`), 6 sections each: Overview, Problem, How it works, Tech stack, Results, Links, all with `cover: ''`. `area` is 'finance', 'code' or 'hobby'; the placeholders take turns.
 
 ### src/config.js (content keys)
 - `about`: `{ title, bio: string[], built: { title, bullets } }`, the About panel and centre text.

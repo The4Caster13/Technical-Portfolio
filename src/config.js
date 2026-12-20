@@ -50,10 +50,10 @@ export default {
     preview: 'background-preview.jpg',
   },
 
-  // Each project's own puzzle uses images/projects/<slug>/cover.jpg (same extension rules)
+  // Each project's own puzzle uses the photo its cover names (src/content/projects.js), from
+  // images/projects/<slug>/. A cover with no extension tries these, in this order.
   projectPhoto: {
     folder: 'images/projects/',
-    baseName: 'cover',
     extensions: ['jpg', 'jpeg', 'png', 'webp'],
   },
 
