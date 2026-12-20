@@ -25,7 +25,7 @@ export class Emitter {
       try {
         fn(...args);
       } catch (err) {
-        console.error(`[emitter] "${String(evt)}" listener failed`, err);
+        console.error('[emitter] listener failed: %s', String(evt), err);
       }
     }
   }

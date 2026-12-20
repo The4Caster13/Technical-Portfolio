@@ -5,20 +5,26 @@ import * as THREE from 'three';
 import { Emitter } from '../core/emitter.js';
 import { Tweener, ease, lerp } from '../core/tween.js';
 import { computeGrid, buildLayout } from './jigsaw.js';
-import { coverUvRect, extendPastEdges } from './photo.js';
-import { createPieceMesh, createRingMesh } from './pieceMesh.js';
+import { coverUvRect, extendPastEdges, photoUv } from './photo.js';
+import { EDGE_STEP, LIGHT_DIR, createPieceMesh, createPieceShadow, createRingMesh } from './pieceMesh.js';
 
 const FOV = 35;
 const PUZZLE_HEIGHT = 10;          // world units; width = PUZZLE_HEIGHT * aspect
 const HOVER_LIFT = 0.06;           // x the smaller side of a piece
 const HOVER_MS = 150;
+const SPOT_MS = 260;               // the spotlight's fade as it moves between pieces
 const BOUNCE_LIFT = 0.15;          // inert pieces: tiny bounce height
 const BOUNCE_MS = 300;
 const DIVE_MS = 700;
 const DIVE_VIEW = 0.55;            // part of a piece's smaller side still visible after diveIn()
-const AMBIENT_INTENSITY = 0.75;
-const KEY_INTENSITY = 1.4;
-const KEY_POSITION = [-3, -8, 10]; // key light from the front (-y), so front sides read well
+const SIDE_BLUR = 1 / 160;         // piece sides: soft bands of the photo at their edge (blur, x the photo's width)
+const FLOOR_BLUR = 1 / 128;        // the floor seen through the hole a raised piece leaves
+const FLOOR_SHADE = 0.12;          // floor brightness, linear (about two fifths as bright on screen)
+const SHADOW_OPACITY = 0.4;        // a raised piece's shadow, at full lift
+const SHADOW_SOFT = 0.1;           // its blur, x the smaller side of a piece
+// A point h above the resting tops casts its shadow h * SHADOW_SHIFT away, along the light: to the
+// right, where the tilted camera sees it beside the piece
+const SHADOW_SHIFT = [-LIGHT_DIR[0] / LIGHT_DIR[2], -LIGHT_DIR[1] / LIGHT_DIR[2]];
 const REDUCED_MOTION_SCALE = 0.3;
 const MAX_FRAME_DT = 0.1;          // seconds; avoids jumps after a hidden tab
 // The ring of fixed pieces past the grid's edges, in cells: enough that the camera never sees where it ends
@@ -26,6 +32,9 @@ const RING_MIN = 1;                // past every edge, at least
 const RING_SPARE = 1;              // past the furthest point the camera can show
 const RING_MAX = 10;               // cap, for tilt settings steep enough to see the horizon
 const REACH_STEPS = [0, 0.25, 0.5, 0.75, 1]; // points sampled along each camera move, rest -> raised
+const INSET_MAX = 0.5;             // the most of the width setViewInset() can set aside (the ring allows for it)
+const INSET_MS = 500;              // how long the view takes to move for an inset, like the side panel
+const SEAM_FAINT = 0.35;           // an edge with a read piece on one side only, x the full seam
 
 const SETTINGS_DEFAULTS = {
   grid: 'auto',
@@ -39,15 +48,24 @@ const SETTINGS_DEFAULTS = {
   zoom: 1.6,
   liftMs: 450,
   cameraMs: 800,
+  spotlight: 0.5,   // brightness of the other pieces while one is pointed at, linear (1 = no dimming)
 };
 
 const THEME_DEFAULTS = {
-  sideColor: '#efe9df',
+  sideColor: '#efe9df', // the label on a raised piece's front edge
   sideInk: '#17171a',
-  slotColor: '#08080a',
 };
 
 const degToRad = THREE.MathUtils.degToRad;
+
+// Seam alphas part way (t, 0-1) from a to b, both in _seamTargets() shape
+function mixSeams(a, b, t) {
+  return {
+    pieces: b.pieces.map((edges, i) => edges.map((v, k) => lerp(a.pieces[i]?.[k] ?? v, v, t))),
+    ring: lerp(a.ring, b.ring, t),
+    border: b.border.map((v, i) => lerp(a.border[i] ?? v, v, t)),
+  };
+}
 
 export class PuzzleView extends Emitter {
   constructor({
@@ -58,6 +76,7 @@ export class PuzzleView extends Emitter {
     settings = {},
     theme = {},
     pieceCount = null,
+    pinLast = false,
     width = 1,
     height = 1,
   } = {}) {
@@ -68,6 +87,7 @@ export class PuzzleView extends Emitter {
     this.settings = { ...SETTINGS_DEFAULTS, ...settings };
     this.theme = { ...THEME_DEFAULTS, ...theme };
     this.pieceCount = Number.isInteger(pieceCount) && pieceCount > 0 ? pieceCount : null;
+    this.pinLast = !!pinLast; // the last item takes the last piece, after any blank ones
     this.imageSize = {
       width: imageSize?.width || texture?.image?.width || 1,
       height: imageSize?.height || texture?.image?.height || 1,
@@ -79,44 +99,47 @@ export class PuzzleView extends Emitter {
     this._height = height > 0 ? height : 1;
     this._aspect = this._width / this._height;
     this._hoverIndex = -1;
+    this._spotIndex = -1;        // the piece the spotlight is on, -1 for none
     this._busy = false;          // true from diveIn() until reset()
     this._disposed = false;
     this._pieces = [];           // index -> { index, piece, group, item, inert, peek, bounds }
     this._pickables = [];
     this._tweens = new Tweener();
     this._pieceTweens = new Map();
+    this._lightTweens = new Map(); // light -> tween handle
     this._cameraMove = null;     // { handle, resolve }
     this._raycaster = new THREE.Raycaster();
     this._ndc = new THREE.Vector2();
     this._v = new THREE.Vector3();
     this._camPos = new THREE.Vector3();
     this._camTarget = new THREE.Vector3();
+    this._probe = null;          // a spare camera, to see where a raised piece will settle
+    this._inset = 0;             // CSS px set aside on the right (setViewInset), now and where it's heading
+    this._insetTarget = 0;
+    this._insetTween = null;
+    this._seamIsRead = () => false; // setSeams(): which items count as read, and whether all are
+    this._seamComplete = false;
+    this._seams = null;          // the seam alphas on show (_seamTargets() shape)
+    this._seamTween = null;
     this._setupMotionPreference();
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(FOV, this._aspect, 0.05, 500);
     this.camera.up.set(0, 1, 0);
 
-    this._ambient = new THREE.AmbientLight(0xffffff, AMBIENT_INTENSITY);
-    this._key = new THREE.DirectionalLight(0xffffff, KEY_INTENSITY);
-    this._key.position.set(...KEY_POSITION);
-    this._key.target.position.set(0, 0, 0);
-    this.scene.add(this._ambient, this._key, this._key.target);
-
-    if (texture) {
-      const maxAniso = renderer?.capabilities?.getMaxAnisotropy?.() ?? 1;
-      if (texture.anisotropy !== maxAniso) {
-        texture.anisotropy = maxAniso;
-        if (texture.image) texture.needsUpdate = true;
-      }
-    }
-    this._topMaterial = extendPastEdges(new THREE.MeshBasicMaterial({ map: texture || null }));
-    this._sideMaterial = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(this.theme.sideColor),
-      roughness: 0.85,
-      metalness: 0,
-    });
-    this._slotMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(this.theme.slotColor) });
+    // Everything is unlit: tops show the photo as it is, sides show it at their edge with shading
+    // baked into vertex colours, and the floor under the pieces shows it dim and blurred. Each grid
+    // piece gets its own top material (made in _build), so the spotlight can dim pieces one by one;
+    // this shared one is the ring's.
+    this._prepareTexture(texture);
+    const map = texture || null;
+    this._topMaterial = extendPastEdges(new THREE.MeshBasicMaterial({ map }));
+    this._ringLight = { material: this._topMaterial, value: 1 };
+    this._sideMaterial = extendPastEdges(new THREE.MeshBasicMaterial({ map, vertexColors: true }), { blur: SIDE_BLUR });
+    this._slotMaterial = extendPastEdges(
+      new THREE.MeshBasicMaterial({ map, color: new THREE.Color(FLOOR_SHADE, FLOOR_SHADE, FLOOR_SHADE) }),
+      { blur: FLOOR_BLUR }
+    );
 
     this._root = new THREE.Group();
     this._root.name = 'puzzle';
@@ -140,6 +163,29 @@ export class PuzzleView extends Emitter {
     return this._pieces[index]?.item ?? null;
   }
 
+  // The piece shown as pointed at (lifted a little, the others dimmed), or -1
+  get highlightIndex() {
+    return this._spotIndex;
+  }
+
+  // Swaps the photo, e.g. a small preview for the full image. The caller still owns (and disposes) both
+  // textures. Only the materials' map changes, so a photo of the same shape needs no rebuild.
+  setTexture(texture, imageSize = null) {
+    if (this._disposed || !texture) return;
+    const width = imageSize?.width || texture.image?.width || 1;
+    const height = imageSize?.height || texture.image?.height || 1;
+    const sameShape = Math.abs(width / height - this.imageSize.width / this.imageSize.height) < 1e-3;
+    this._prepareTexture(texture);
+    this.renderer?.initTexture?.(texture); // upload now rather than mid-frame
+    this.texture = texture;
+    this.imageSize = { width, height };
+    this._topMaterial.map = texture;
+    this._sideMaterial.map = texture;
+    this._slotMaterial.map = texture;
+    for (const rec of this._pieces) if (rec) rec.light.material.map = texture;
+    if (!sameShape && this.layout) this._rebuild();
+  }
+
   update(dt) {
     if (this._disposed) return;
     const step = Math.min(Math.max(Number(dt) || 0, 0), MAX_FRAME_DT);
@@ -152,20 +198,11 @@ export class PuzzleView extends Emitter {
     this._height = height;
     const aspect = width / height;
     this.camera.aspect = aspect;
-    this.camera.updateProjectionMatrix();
+    this._applyViewOffset(); // in the new size's pixels; updates the projection too
     // Same shape: the world framing does not depend on pixel size, nothing to rebuild.
     if (this.layout && Math.abs(aspect - this._aspect) < 1e-4) return;
-
-    const wasRaised = this.raisedIndex;
-    this._stopAll();
-    this._teardown();
     this._aspect = aspect;
-    this._build();
-    this.raisedIndex = -1;
-    this._hoverIndex = -1;
-    this._busy = false;
-    this._snapCameraToRest();
-    if (wasRaised !== -1) this.emit('drop', wasRaised);
+    this._rebuild();
   }
 
   pick(clientX, clientY, rect) {
@@ -206,14 +243,29 @@ export class PuzzleView extends Emitter {
     this.raise(index);
   }
 
-  // Returns the hovered interactive piece (for a pointer cursor), or -1.
+  // Returns the hovered interactive piece (for a pointer cursor), or -1. With nothing raised, that
+  // piece lifts a little and the others dim.
   hover(clientX, clientY, rect) {
     if (this._busy || this._disposed) return -1;
     const index = this.pick(clientX, clientY, rect);
     const rec = index === -1 ? null : this._pieces[index];
     const interactive = !!rec && !rec.inert;
-    this._setHover(this.raisedIndex === -1 && interactive ? index : -1);
+    const shown = this.raisedIndex === -1 && interactive ? index : -1;
+    this._setHover(shown);
+    this._setSpotlight(shown);
     return interactive ? index : -1;
+  }
+
+  // Shows a piece as if pointed at, for the keyboard and the idle step-through: lifted a little
+  // (unless lift is false) with the others dimmed. -1 clears it. Does nothing while a piece is raised.
+  // Returns whether the piece is shown.
+  highlight(index, { lift = true } = {}) {
+    if (this._busy || this._disposed || this.raisedIndex !== -1) return false;
+    const rec = Number.isInteger(index) && index >= 0 ? this._pieces[index] : null;
+    const shown = rec && !rec.inert ? index : -1;
+    this._setHover(lift ? shown : -1);
+    this._setSpotlight(shown);
+    return shown !== -1;
   }
 
   raise(index) {
@@ -230,12 +282,14 @@ export class PuzzleView extends Emitter {
     const hovered = this._hoverIndex;
     this._hoverIndex = -1;
     if (hovered !== -1 && hovered !== index) this._settle(this._pieces[hovered]);
+    this._setSpotlight(-1);
 
     this.raisedIndex = index;
     if (!rec.peek) {
       rec.group.userData.setPeek?.(true);
       rec.peek = true;
     }
+    if (!rec.shadow) this._addShadow(rec);
     this._animateZ(rec, this._liftH, this.settings.liftMs, ease.outCubic);
     this._moveCamera(this._raisedPose(rec.piece.center), this.settings.cameraMs, ease.inOutCubic).then((arrived) => {
       if (arrived && this.raisedIndex === index && !this._busy) this.emit('settle', index);
@@ -246,35 +300,91 @@ export class PuzzleView extends Emitter {
   drop() {
     if (this._busy || this._disposed || this.raisedIndex === -1) return;
     this._lower(this._pieces[this.raisedIndex]);
-    this._moveCamera(this._restPose(), this.settings.cameraMs, ease.inOutCubic);
+    this._moveCamera(this._restPose(), this.settings.cameraMs, ease.inOutCubic).then((arrived) => {
+      if (arrived && this.raisedIndex === -1 && !this._busy) this.emit('rest');
+    });
   }
 
-  // Bottom-centre just under the raised piece, in CSS px relative to the canvas.
-  getRaisedAnchor() {
+  // The raised piece on screen, in CSS px relative to the canvas: its box { left, right, top, bottom },
+  // plus (x, y) = bottom-centre just under it. settled: where it will be once the piece and the camera
+  // (and any inset) arrive, rather than now.
+  getRaisedAnchor({ settled = false } = {}) {
     if (this.raisedIndex === -1 || this._disposed) return null;
     const rec = this._pieces[this.raisedIndex];
     if (!rec) return null;
-    const { minX, maxX, minY, maxY } = rec.bounds;
-    const { x: cx, y: cy } = rec.piece.center;
-    const z0 = rec.group.position.z;
-    const z1 = z0 + this._depth;
-    let sMinX = Infinity;
-    let sMaxX = -Infinity;
-    let sMaxY = -Infinity;
-    for (const x of [minX, maxX]) {
-      for (const y of [minY, maxY]) {
-        for (const z of [z0, z1]) {
-          this._v.set(cx + x, cy + y, z).project(this.camera);
-          const px = ((this._v.x + 1) / 2) * this._width;
-          const py = ((1 - this._v.y) / 2) * this._height;
-          if (px < sMinX) sMinX = px;
-          if (px > sMaxX) sMaxX = px;
-          if (py > sMaxY) sMaxY = py;
-        }
-      }
+    if (!settled) return this._screenBox(rec, this.camera, rec.group.position.z);
+    const probe = this._probe || (this._probe = new THREE.PerspectiveCamera());
+    probe.copy(this.camera);
+    this._offsetCamera(probe, this._insetTarget);
+    const pose = this._raisedPose(rec.piece.center);
+    probe.position.copy(pose.pos);
+    probe.lookAt(pose.target);
+    probe.updateMatrixWorld(true);
+    return this._screenBox(rec, probe, this._liftH);
+  }
+
+  // Where a piece's centre is on screen now, in CSS px relative to the canvas, or null
+  getPieceCentre(index) {
+    const rec = this._pieces[index];
+    if (!rec || this._disposed) return null;
+    const { x, y } = rec.piece.center;
+    this._v.set(x, y, rec.group.position.z + this._depth).project(this.camera);
+    return { x: ((this._v.x + 1) / 2) * this._width, y: ((1 - this._v.y) / 2) * this._height };
+  }
+
+  // Sets aside `right` CSS px on the right of the canvas (a side panel), so the scene centres in what's
+  // left; 0 gives the whole canvas back. Moves over INSET_MS. Picking and getRaisedAnchor() follow,
+  // since they use the same projection.
+  setViewInset({ right = 0 } = {}) {
+    if (this._disposed) return;
+    const to = Math.max(0, Math.min(Number(right) || 0, this._width * INSET_MAX));
+    if (Math.abs(to - this._insetTarget) < 0.5) return;
+    this._insetTarget = to;
+    if (this._insetTween) this._insetTween.cancel();
+    this._insetTween = null;
+    const from = this._inset;
+    const ms = this._ms(INSET_MS);
+    if (ms === 0) {
+      this._setInset(to);
+      return;
     }
-    if (!Number.isFinite(sMinX) || !Number.isFinite(sMaxX) || !Number.isFinite(sMaxY)) return null;
-    return { x: (sMinX + sMaxX) / 2, y: sMaxY };
+    const handle = this._tweens.add({
+      duration: ms,
+      ease: ease.outCubic,
+      onUpdate: (t) => this._setInset(lerp(from, to, t)),
+      onComplete: () => {
+        if (this._insetTween === handle) this._insetTween = null;
+      },
+    });
+    this._insetTween = handle;
+  }
+
+  // Which pieces count as read, for the seams: isRead(item) for each piece's item (null for a blank
+  // piece), and complete once every project is. An edge shows in full between two unread pieces, faintly
+  // with one side read, and not at all with both; the ring past the edges counts as unread. Once
+  // complete, no seam shows at all. Fades over ms (at once with reduced motion), and holds through rebuilds.
+  setSeams({ isRead = () => false, complete = false } = {}, { ms = 0 } = {}) {
+    if (this._disposed) return;
+    this._seamIsRead = typeof isRead === 'function' ? isRead : () => false;
+    this._seamComplete = !!complete;
+    if (this._seamTween) this._seamTween.cancel();
+    this._seamTween = null;
+    const from = this._seams;
+    const to = this._seamTargets();
+    const duration = this._motionScale < 1 ? 0 : Math.max(0, Number(ms) || 0);
+    if (!from || duration === 0) {
+      this._writeSeams(to);
+      return;
+    }
+    const handle = this._tweens.add({
+      duration,
+      ease: ease.inOutCubic,
+      onUpdate: (t) => this._writeSeams(mixSeams(from, to, t)),
+      onComplete: () => {
+        if (this._seamTween === handle) this._seamTween = null;
+      },
+    });
+    this._seamTween = handle;
   }
 
   // Flies the camera into the raised piece. The view ignores input until reset().
@@ -299,7 +409,7 @@ export class PuzzleView extends Emitter {
     this._stopAll();
     for (const rec of this._pieces) {
       if (!rec) continue;
-      rec.group.position.z = 0;
+      this._setZ(rec, 0);
       if (rec.peek) {
         rec.group.userData.setPeek?.(false);
         rec.peek = false;
@@ -308,6 +418,10 @@ export class PuzzleView extends Emitter {
     this.raisedIndex = -1;
     this._hoverIndex = -1;
     this._busy = false;
+    this._clearSpotlight();
+    this._insetTarget = 0; // nothing raised, so nothing to keep clear of a panel
+    this._setInset(0);
+    this._writeSeams(this._seamTargets()); // a fade cut short ends where it was going
     this._snapCameraToRest();
     if (wasRaised !== -1) this.emit('drop', wasRaised);
   }
@@ -319,9 +433,7 @@ export class PuzzleView extends Emitter {
     this._topMaterial.dispose();
     this._sideMaterial.dispose();
     this._slotMaterial.dispose();
-    this.scene.remove(this._ambient, this._key, this._key.target, this._root);
-    this._key.dispose?.();
-    this._ambient.dispose?.();
+    this.scene.remove(this._root);
     this._teardownMotionPreference();
     this._listeners.clear();
     this.raisedIndex = -1;
@@ -329,6 +441,30 @@ export class PuzzleView extends Emitter {
   }
 
   // --------------------------------------------------------------- building
+
+  _prepareTexture(texture) {
+    if (!texture) return;
+    const maxAniso = this.renderer?.capabilities?.getMaxAnisotropy?.() ?? 1;
+    if (texture.anisotropy !== maxAniso) {
+      texture.anisotropy = maxAniso;
+      if (texture.image) texture.needsUpdate = true;
+    }
+  }
+
+  // Drops any raised piece and builds the puzzle again (new shape or new photo shape).
+  _rebuild() {
+    const wasRaised = this.raisedIndex;
+    this._stopAll();
+    this._teardown();
+    this._build();
+    this.raisedIndex = -1;
+    this._hoverIndex = -1;
+    this._busy = false;
+    this._clearSpotlight();
+    this._setInset(this._insetTarget);
+    this._snapCameraToRest();
+    if (wasRaised !== -1) this.emit('drop', wasRaised);
+  }
 
   _build() {
     const s = this.settings;
@@ -351,9 +487,18 @@ export class PuzzleView extends Emitter {
     const uvRect = coverUvRect(this.imageSize.width / this.imageSize.height, width / height);
     const anisotropy = this.renderer?.capabilities?.getMaxAnisotropy?.() ?? 1;
 
-    // Dark floor seen through the hole a raised piece leaves; a cell wider each way for the border tabs
-    this._slot = new THREE.Mesh(new THREE.PlaneGeometry(width + 2 * cellW, height + 2 * cellH), this._slotMaterial);
+    // Floor seen through the hole a raised piece leaves: the photo again, dim and blurred, lined up with
+    // the pieces above it. A cell wider each way, for the border tabs.
+    const floorGeo = new THREE.PlaneGeometry(width + 2 * cellW, height + 2 * cellH);
+    const floorPos = floorGeo.attributes.position;
+    const floorUv = floorGeo.attributes.uv;
+    for (let i = 0; i < floorPos.count; i++) {
+      const [u, v] = photoUv(floorPos.getX(i), floorPos.getY(i), width, height, uvRect);
+      floorUv.setXY(i, u, v);
+    }
+    this._slot = new THREE.Mesh(floorGeo, this._slotMaterial);
     this._slot.position.z = -0.002;
+    this._slot.renderOrder = 1; // after the pieces, so the GPU's depth test skips all it can't see
     this._slot.name = 'slot';
     this._root.add(this._slot);
 
@@ -361,14 +506,14 @@ export class PuzzleView extends Emitter {
     this._pickables = [];
     for (const piece of layout.pieces) {
       const index = piece.index;
-      const isFiller = this.pieceCount !== null && index >= this.pieceCount;
-      const item = isFiller ? null : this.items[index] ?? null;
+      const item = this._itemFor(index, layout.pieces.length);
+      const topMaterial = extendPastEdges(new THREE.MeshBasicMaterial({ map: this.texture || null }));
       const group = createPieceMesh(piece, {
         depth: this._depth,
         width,
         height,
         uvRect,
-        topMaterial: this._topMaterial,
+        topMaterial,
         sideMaterial: this._sideMaterial,
         content: item,
         theme: this.theme,
@@ -403,6 +548,8 @@ export class PuzzleView extends Emitter {
         item,
         inert: !item,
         peek: false,
+        shadow: null, // made on first raise
+        light: { material: topMaterial, value: 1 }, // the top's brightness, for the spotlight
         bounds: { minX, maxX, minY, maxY },
       };
       this._root.add(group);
@@ -416,16 +563,33 @@ export class PuzzleView extends Emitter {
       uvRect,
       topMaterial: this._topMaterial,
       sideMaterial: this._sideMaterial,
+      cols,
     });
     for (const mesh of this._ring.userData.pickables) {
       mesh.userData.ring = true;
       this._pickables.push(mesh);
     }
     this._root.add(this._ring);
+    this._writeSeams(this._seamTargets()); // piece indices change with the grid, so work them out again
+  }
+
+  // The item on piece `index` of `total`, or null for a blank piece. Items fill the pieces in reading
+  // order, up to pieceCount; with pinLast the last item takes the last piece, so blanks come before it.
+  _itemFor(index, total) {
+    const count = this.pieceCount ?? this.items.length;
+    let slot = index;
+    if (this.pinLast && count > 0) {
+      if (index === total - 1) slot = count - 1;
+      else if (index >= count - 1) slot = -1;
+    } else if (this.pieceCount !== null && index >= this.pieceCount) {
+      slot = -1;
+    }
+    return slot === -1 ? null : this.items[slot] ?? null;
   }
 
   // Ring cells to add past each edge so the camera never shows where the puzzle ends: at rest,
-  // with any piece raised, and on the way between the two. Needs _depth and _liftH set.
+  // with any piece raised, and on the way between the two, with or without the largest inset.
+  // Needs _depth and _liftH set.
   _ringSize(cols, rows, width, height) {
     const cellW = width / cols;
     const cellH = height / rows;
@@ -440,24 +604,27 @@ export class PuzzleView extends Emitter {
     let minY = Infinity;
     let maxY = -Infinity;
     const rest = this._restPose();
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const raised = this._raisedPose({ x: -width / 2 + (c + 0.5) * cellW, y: height / 2 - (r + 0.5) * cellH });
-        for (const t of REACH_STEPS) {
-          cam.position.lerpVectors(rest.pos, raised.pos, t);
-          cam.lookAt(target.lerpVectors(rest.target, raised.target, t));
-          cam.updateMatrixWorld(true);
-          for (const [x, y] of corners) {
-            ray.origin.copy(cam.position);
-            ray.direction.set(x, y, 0.5).unproject(cam).sub(cam.position).normalize();
-            if (!ray.intersectPlane(surface, hit)) {
-              // This view reaches the horizon: no ring is big enough, so use the largest
-              return { left: RING_MAX, right: RING_MAX, top: RING_MAX, bottom: RING_MAX };
+    for (const inset of [0, this._width * INSET_MAX]) {
+      this._offsetCamera(cam, inset);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const raised = this._raisedPose({ x: -width / 2 + (c + 0.5) * cellW, y: height / 2 - (r + 0.5) * cellH });
+          for (const t of REACH_STEPS) {
+            cam.position.lerpVectors(rest.pos, raised.pos, t);
+            cam.lookAt(target.lerpVectors(rest.target, raised.target, t));
+            cam.updateMatrixWorld(true);
+            for (const [x, y] of corners) {
+              ray.origin.copy(cam.position);
+              ray.direction.set(x, y, 0.5).unproject(cam).sub(cam.position).normalize();
+              if (!ray.intersectPlane(surface, hit)) {
+                // This view reaches the horizon: no ring is big enough, so use the largest
+                return { left: RING_MAX, right: RING_MAX, top: RING_MAX, bottom: RING_MAX };
+              }
+              minX = Math.min(minX, hit.x);
+              maxX = Math.max(maxX, hit.x);
+              minY = Math.min(minY, hit.y);
+              maxY = Math.max(maxY, hit.y);
             }
-            minX = Math.min(minX, hit.x);
-            maxX = Math.max(maxX, hit.x);
-            minY = Math.min(minY, hit.y);
-            maxY = Math.max(maxY, hit.y);
           }
         }
       }
@@ -477,6 +644,12 @@ export class PuzzleView extends Emitter {
       if (!rec) continue;
       this._root.remove(rec.group);
       rec.group.userData.dispose?.();
+      rec.light.material.dispose();
+      if (rec.shadow) {
+        this._root.remove(rec.shadow);
+        rec.shadow.userData.dispose();
+        rec.shadow = null;
+      }
     }
     this._pieces = [];
     this._pickables = [];
@@ -537,6 +710,49 @@ export class PuzzleView extends Emitter {
     this.camera.position.copy(this._camPos);
     this.camera.lookAt(this._camTarget);
     this.camera.updateMatrixWorld(true);
+  }
+
+  // Centres the scene in what an inset of `inset` CSS px on the right leaves, by viewing a window half
+  // the inset to the right of the full image (updates the projection)
+  _offsetCamera(camera, inset) {
+    if (!(inset >= 0.5)) camera.clearViewOffset();
+    else camera.setViewOffset(this._width, this._height, inset / 2, 0, this._width, this._height);
+  }
+
+  _setInset(px) {
+    this._inset = px;
+    this._applyViewOffset();
+  }
+
+  _applyViewOffset() {
+    this._inset = Math.min(this._inset, this._width * INSET_MAX);
+    this._offsetCamera(this.camera, this._inset);
+  }
+
+  // A piece's box on screen as `camera` sees it with its bottom at height z0, in CSS px relative to the
+  // canvas, plus its bottom-centre (x, y); null if it can't be projected
+  _screenBox(rec, camera, z0) {
+    const { minX, maxX, minY, maxY } = rec.bounds;
+    const { x: cx, y: cy } = rec.piece.center;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    for (const x of [minX, maxX]) {
+      for (const y of [minY, maxY]) {
+        for (const z of [z0, z0 + this._depth]) {
+          this._v.set(cx + x, cy + y, z).project(camera);
+          const px = ((this._v.x + 1) / 2) * this._width;
+          const py = ((1 - this._v.y) / 2) * this._height;
+          left = Math.min(left, px);
+          right = Math.max(right, px);
+          top = Math.min(top, py);
+          bottom = Math.max(bottom, py);
+        }
+      }
+    }
+    if (![left, right, top, bottom].every(Number.isFinite)) return null;
+    return { left, right, top, bottom, x: (left + right) / 2, y: bottom };
   }
 
   // Resolves true when the camera arrives, false if another move replaced it.
@@ -600,6 +816,49 @@ export class PuzzleView extends Emitter {
     this._animateZ(rec, 0, HOVER_MS, ease.outCubic, () => this._peekOffIfIdle(rec));
   }
 
+  // One piece at full brightness and the rest (ring included) at settings.spotlight; -1 brings all back
+  _setSpotlight(index) {
+    if (index === this._spotIndex) return;
+    this._spotIndex = index;
+    const level = this.settings.spotlight == null ? 1 : Number(this.settings.spotlight);
+    const dim = index === -1 || !Number.isFinite(level) ? 1 : Math.min(1, Math.max(0, level));
+    for (const rec of this._pieces) if (rec) this._fadeLight(rec.light, rec.index === index ? 1 : dim);
+    this._fadeLight(this._ringLight, dim);
+  }
+
+  // All at full brightness at once; after _stopAll(), which ends the fades
+  _clearSpotlight() {
+    this._spotIndex = -1;
+    for (const rec of this._pieces) if (rec) this._setLight(rec.light, 1);
+    this._setLight(this._ringLight, 1);
+  }
+
+  _fadeLight(light, to) {
+    const prev = this._lightTweens.get(light);
+    if (prev) prev.cancel();
+    this._lightTweens.delete(light);
+    const from = light.value;
+    const ms = this._ms(SPOT_MS);
+    if (ms === 0 || Math.abs(from - to) < 1e-4) {
+      this._setLight(light, to);
+      return;
+    }
+    const handle = this._tweens.add({
+      duration: ms,
+      ease: ease.outCubic,
+      onUpdate: (t) => this._setLight(light, lerp(from, to, t)),
+      onComplete: () => {
+        if (this._lightTweens.get(light) === handle) this._lightTweens.delete(light);
+      },
+    });
+    this._lightTweens.set(light, handle);
+  }
+
+  _setLight(light, value) {
+    light.value = value;
+    light.material.color.setScalar(value);
+  }
+
   _peekOffIfIdle(rec) {
     if (rec.peek && this.raisedIndex !== rec.index) {
       rec.group.userData.setPeek?.(false);
@@ -615,10 +874,10 @@ export class PuzzleView extends Emitter {
       duration: this._ms(BOUNCE_MS),
       ease: ease.linear,
       onUpdate: (t) => {
-        rec.group.position.z = peak * Math.sin(Math.PI * t);
+        this._setZ(rec, peak * Math.sin(Math.PI * t));
       },
       onComplete: () => {
-        rec.group.position.z = 0;
+        this._setZ(rec, 0);
         if (this._pieceTweens.get(rec.index) === handle) this._pieceTweens.delete(rec.index);
       },
     });
@@ -632,7 +891,7 @@ export class PuzzleView extends Emitter {
     const fromZ = rec.group.position.z;
     const ms = this._ms(durationMs);
     if (ms === 0 || Math.abs(fromZ - toZ) < 1e-6) {
-      rec.group.position.z = toZ;
+      this._setZ(rec, toZ);
       if (onDone) onDone();
       return;
     }
@@ -640,7 +899,7 @@ export class PuzzleView extends Emitter {
       duration: ms,
       ease: easing,
       onUpdate: (t) => {
-        rec.group.position.z = lerp(fromZ, toZ, t);
+        this._setZ(rec, lerp(fromZ, toZ, t));
       },
       onComplete: () => {
         if (this._pieceTweens.get(rec.index) === handle) this._pieceTweens.delete(rec.index);
@@ -654,6 +913,68 @@ export class PuzzleView extends Emitter {
     this._cancelCameraMove();
     this._tweens.clear();
     this._pieceTweens.clear();
+    this._lightTweens.clear();
+    this._insetTween = null;
+    this._seamTween = null;
+  }
+
+  // ------------------------------------------------------------------ seams
+
+  // The alpha every seam should have for the read state setSeams() gave:
+  // { pieces: [[bottom, right, top, left], ...] by piece index, ring, border: [...] by piece index },
+  // where ring is for the seams between ring pieces and border[i] for the ring's seams along piece i
+  _seamTargets() {
+    const { cols, rows } = this.layout;
+    const ringRead = this._seamComplete;
+    // Complete: every seam goes, even beside a page that was never opened
+    const strength = (a, b) => (ringRead || (a && b) ? 0 : a || b ? SEAM_FAINT : 1);
+    const read = this._pieces.map((rec) => !!rec && !!this._seamIsRead(rec.item ?? null));
+    const pieces = this._pieces.map((rec) => {
+      const { col, row } = rec.piece;
+      return EDGE_STEP.map(([dc, dr]) => {
+        const c = col + dc;
+        const r = row + dr;
+        const inGrid = c >= 0 && c < cols && r >= 0 && r < rows;
+        return strength(read[rec.index], inGrid ? read[r * cols + c] : ringRead);
+      });
+    });
+    const border = read.map((isRead) => strength(isRead, ringRead));
+    return { pieces, ring: ringRead ? 0 : 1, border };
+  }
+
+  _writeSeams(state) {
+    this._seams = state;
+    for (const rec of this._pieces) if (rec) rec.group.userData.setSeamEdges?.(state.pieces[rec.index]);
+    this._ring?.userData.setSeams?.(state.ring, state.border);
+  }
+
+  // Every change to a piece's height goes through here, so its shadow follows
+  _setZ(rec, z) {
+    rec.group.position.z = z;
+    if (rec.shadow) this._updateShadow(rec);
+  }
+
+  _addShadow(rec) {
+    const shadow = createPieceShadow(rec.piece, { soft: SHADOW_SOFT * this._cellMin });
+    if (!shadow) return;
+    rec.shadow = shadow;
+    this._root.add(shadow);
+    this._updateShadow(rec);
+  }
+
+  // The shadow lies just above the resting tops and slides away from the light as the piece rises.
+  // It fades in above hover height, so hovering never shows one.
+  _updateShadow(rec) {
+    const shadow = rec.shadow;
+    const z = rec.group.position.z;
+    const hoverZ = HOVER_LIFT * this._cellMin;
+    const k = this._liftH > hoverZ ? Math.min(1, Math.max(0, (z - hoverZ) / (this._liftH - hoverZ))) : 0;
+    shadow.material.opacity = SHADOW_OPACITY * k;
+    shadow.visible = k > 0;
+    if (!shadow.visible) return;
+    const h = Math.max(0, z - this._depth / 2); // the piece's middle, above the resting tops
+    const { x, y } = rec.piece.center;
+    shadow.position.set(x + SHADOW_SHIFT[0] * h, y + SHADOW_SHIFT[1] * h, this._depth * 1.01 + 0.001);
   }
 
   // ----------------------------------------------------------------- motion

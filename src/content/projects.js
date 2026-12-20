@@ -1,13 +1,15 @@
-// Your projects. Each project is one piece of the main puzzle, in reading order:
-// the first project goes on the top-left piece, then left to right, top to bottom.
+// Your projects. Each project is one piece of the main puzzle, in reading order: About is
+// the top-left piece, then the projects go left to right, top to bottom, and Contact is last.
 // Inside a project, each section becomes one piece of that project's own puzzle.
 //
 // Shape of a project:
 // {
-//   slug: 'project-01',        // also the folder name in images/projects/ (cover.jpg goes there)
+//   slug: 'project-01',        // also the folder name in images/projects/ (its photos go there)
+//   cover: 'cover.jpg',        // the photo in that folder for its own puzzle; '' shows a drawn placeholder
 //   title: 'Project 01',       // printed on the piece's side when it's lifted
 //   hook: 'One line',          // printed next to the title
 //   tags: ['Python', 'API'],   // printed on the left and right sides
+//   area: 'code',              // 'finance', 'code' or 'hobby' (labels and colours: areas in config.js)
 //   year: '2026',
 //   links: [{ label: 'GitHub', url: 'https://...' }],
 //   sections: [
@@ -75,9 +77,11 @@ const placeholderProject = (n) => {
   const id = String(n).padStart(2, '0');
   return {
     slug: `project-${id}`,
+    cover: '',
     title: `Project ${id}`,
     hook: 'Your one-line hook goes here',
     tags: ['Tag one', 'Tag two'],
+    area: ['finance', 'code', 'hobby'][(n - 1) % 3], // the placeholders take turns; set each one's own
     year: '',
     links: [],
     sections: placeholderSections(),
@@ -87,9 +91,11 @@ const placeholderProject = (n) => {
 export default [
   {
     slug: 'project-01',
+    cover: '',
     title: 'Project 01',
     hook: 'Your one-line hook goes here',
     tags: ['Tag one', 'Tag two'],
+    area: 'finance',
     year: '',
     links: [],
     sections: [

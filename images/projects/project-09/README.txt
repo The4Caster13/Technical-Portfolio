@@ -1,6 +1,7 @@
 Cover photo for project-09's own puzzle.
 
-Put cover.jpg here (cover.jpeg, cover.png and cover.webp also work).
+Put the photo here, then give its file name as this project's cover in
+src/content/projects.js, for example cover: 'cover.jpg'.
 It is cropped to cover the screen, so a landscape image at least 2400px wide looks best.
 
 If you change this project's slug in src/content/projects.js, rename this folder to match.
