@@ -27,6 +27,7 @@ function setupTexture(tex) {
 /**
  * Tries `${folder}${baseName}.${ext}` for each extension in order.
  * Resolves { texture, width, height, isPlaceholder, url }. Never throws.
+ * With placeholder: false it resolves null when no file loads, instead of drawing a placeholder.
  */
 export async function loadPhoto({
   folder = '',
@@ -34,6 +35,7 @@ export async function loadPhoto({
   extensions = ['jpg', 'jpeg', 'png', 'webp'],
   placeholderLabel = '',
   hue = 18,
+  placeholder = true,
 } = {}) {
   try {
     const base = folder && !folder.endsWith('/') ? `${folder}/` : folder || '';
@@ -56,9 +58,13 @@ export async function loadPhoto({
   } catch (e) {
     // fall through to the placeholder
   }
+  return placeholder ? placeholderPhoto({ label: placeholderLabel, hue }) : null;
+}
 
+/** The drawn placeholder (see makePlaceholderCanvas) as a photo: { texture, width, height, isPlaceholder, url }. */
+export function placeholderPhoto({ label = '', hue = 18 } = {}) {
   try {
-    const canvas = makePlaceholderCanvas({ label: placeholderLabel, hue });
+    const canvas = makePlaceholderCanvas({ label, hue });
     const tex = setupTexture(new THREE.CanvasTexture(canvas));
     tex.needsUpdate = true;
     return { texture: tex, width: canvas.width, height: canvas.height, isPlaceholder: true, url: null };
@@ -73,18 +79,42 @@ export async function loadPhoto({
 const SKY_FADE_END = '1.3'; // v (photo heights) at which the area above the photo is all top-edge blur
 const SKY_BLUR_LOD = '6.0'; // mip level sampled for that blur
 
+// The mip level for a blurred sample: the coarser of the level the GPU would pick (log2 of texels per
+// pixel, isotropic) and the level where one texel spans `blur` of the photo's width. Tied to the photo,
+// the blur looks the same on every screen and at every photo size. Naming the level also skips
+// anisotropic filtering, which adds nothing to a blur and costs most on surfaces seen edge-on, like
+// the piece sides.
+const BLUR_LOD = `
+#ifdef USE_MAP
+float blurLod( vec2 uv, float blur ) {
+  vec2 size = vec2( textureSize( map, 0 ) );
+  vec2 dx = dFdx( uv * size );
+  vec2 dy = dFdy( uv * size );
+  float screen = 0.5 * log2( max( max( dot( dx, dx ), dot( dy, dy ) ), 1e-8 ) );
+  return max( screen, log2( size.x * blur ) );
+}
+#endif
+`;
+
 /**
  * Carries the photo on past its edges, for the pieces beyond the screen. The texture mirrors itself
  * past every edge (see setupTexture); above the top edge the mirror image fades into a blur of the
  * top edge, so a sky carries on instead of the scene coming back upside down further out.
+ * blur > 0 also softens the whole photo, dropping detail finer than that fraction of its width: soft
+ * colour on the piece sides, a blurred floor.
  */
-export function extendPastEdges(material) {
+export function extendPastEdges(material, { blur = 0 } = {}) {
+  const b = Math.min(1, Math.max(0, Number(blur) || 0));
+  const blurred = b > 0;
+  const literal = b.toPrecision(4); // a GLSL float literal for any b in (0, 1], e.g. 0.006250
+  const sample = blurred ? `textureLod( map, vMapUv, blurLod( vMapUv, ${literal} ) )` : 'texture2D( map, vMapUv )';
   material.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace(
+    const fragment = blurred ? shader.fragmentShader.replace('void main() {', `${BLUR_LOD}void main() {`) : shader.fragmentShader;
+    shader.fragmentShader = fragment.replace(
       '#include <map_fragment>',
       THREE.ShaderChunk.map_fragment.replace(
         'vec4 sampledDiffuseColor = texture2D( map, vMapUv );',
-        `vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+        `vec4 sampledDiffuseColor = ${sample};
         if ( vMapUv.y > 1.0 ) {
           vec4 topEdge = textureLod( map, vec2( vMapUv.x, 1.0 ), ${SKY_BLUR_LOD} );
           sampledDiffuseColor = mix( sampledDiffuseColor, topEdge, smoothstep( 1.0, ${SKY_FADE_END}, vMapUv.y ) );
@@ -92,6 +122,8 @@ export function extendPastEdges(material) {
       )
     );
   };
+  // three.js caches programs by the patch's source text, which is the same for every blur: key it apart
+  material.customProgramCacheKey = () => `extendPastEdges:${literal}`;
   return material;
 }
 
@@ -107,6 +139,15 @@ export function coverUvRect(imageAspect, targetAspect) {
   const h = ia / ta; // image is taller: crop top and bottom
   const v0 = (1 - h) / 2;
   return { u0: 0, v0, u1: 1, v1: v0 + h };
+}
+
+/**
+ * Photo UV of a world point on a puzzle of width x height centred on the origin, through a cover
+ * crop (coverUvRect). Points past the puzzle get UVs outside the crop, which the wrapping carries on.
+ */
+export function photoUv(wx, wy, width, height, uvRect) {
+  const { u0 = 0, v0 = 0, u1 = 1, v1 = 1 } = uvRect || {};
+  return [u0 + ((wx + width / 2) / width) * (u1 - u0), v0 + ((wy + height / 2) / height) * (v1 - v0)];
 }
 
 /** Returns the average colour along the visible top edge of an image. */

@@ -1,21 +1,32 @@
-// App controller: renderer, the home puzzle, each project's own puzzle,
-// the moves between them (home <-> project) and hash routing (#/ and #/<slug>).
+// App controller: renderer, the home puzzle (About, the projects, Contact), each project's own
+// puzzle, the moves between them (home <-> project) and hash routing (#/ and #/<slug>).
 import * as THREE from 'three';
 import config from './config.js';
 import projects from './content/projects.js';
-import { loadPhoto, samplePhotoTopColor } from './puzzle/photo.js';
+import { loadPhoto, placeholderPhoto, samplePhotoTopColor } from './puzzle/photo.js';
 import { PuzzleView } from './puzzle/PuzzleView.js';
 import { createNav } from './ui/nav.js';
 import { createIntro } from './ui/intro.js';
 import { createOpenButton } from './ui/openButton.js';
 import { createPanel } from './ui/panel.js';
 import { createFader } from './ui/fader.js';
+import { createStepThrough } from './core/stepThrough.js';
 
 const theme = config.theme;
 const site = config.site;
 const PROJECTS = Array.isArray(projects) ? projects.filter(Boolean) : [];
+const about = config.about || {};
+const contact = config.contact || {};
+// The home pieces, in reading order: About first, then the projects, then Contact on the last piece
+// (any blank pieces sit just before it). Each object is also the text printed on its piece.
+const ABOUT_ITEM = { title: 'About me', hook: about.title || '', tags: [] };
+const CONTACT_ITEM = { title: 'Contact', hook: contact.title || '', tags: [] };
+const PROJECT_ITEMS = PROJECTS.map(toHomeItem);
 const BASE_TITLE = document.title;
 const DIVE_TIMEOUT_MS = 3000;
+const STEP_MS = 3500; // the idle step-through: time on each project's name
+const STEP_MS_REDUCED = 5600; // the same with reduced motion, where pieces don't lift either
+const reducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
 // Read by automated tests
 const state = (window.__portfolio = { ready: false, level: 'home', view: null, project: null });
@@ -36,6 +47,8 @@ let transitioning = false;
 let firstFrameDone = false;
 let lastFrameTime = 0;
 let lastSize = { w: 0, h: 0 };
+let centreIndex = -1; // home piece whose name the centre text shows; -1 for homeIntro()
+let pointerIndex = -1; // home piece under the mouse; -1 for none
 
 // ---------- UI ----------
 applyTheme(theme);
@@ -45,11 +58,25 @@ const stage = document.getElementById('stage') || document.body;
 
 const fader = createFader(theme.pageBg);
 fader.el.classList.add('is-loading');
-const nav = createNav({ name: site.name, onHome: () => goHome() });
+const nav = createNav({
+  name: site.name,
+  resume: contact.resume,
+  onHome: () => goHome(),
+  onAbout: () => openPage(ABOUT_ITEM),
+  onProjects: () => openProjectList(),
+  onContact: () => openPage(CONTACT_ITEM),
+});
 const intro = createIntro();
 const openButton = createOpenButton({ onClick: onOpenClick });
 const panel = createPanel({ onClose: onPanelClose });
 const skipList = createSkipList();
+// With nobody using the page, the centre text steps through the pieces' names, lighting each piece
+const stepThrough = createStepThrough({
+  count: () => homeSteps().length,
+  canRun: canStep,
+  show: (step) => spotlight(step < 0 ? -1 : homeSteps()[step] ?? -1),
+  stepMs: () => (reducedMotion && reducedMotion.matches ? STEP_MS_REDUCED : STEP_MS),
+});
 
 uiRoot.append(skipList.el, intro.el, openButton.el, fader.el, nav.el, panel.el);
 document.getElementById('boot')?.remove();
@@ -85,22 +112,17 @@ async function init() {
   canvas.setAttribute('role', 'img');
   canvas.setAttribute(
     'aria-label',
-    `${site.name}'s portfolio: a photo cut into puzzle pieces, one per project. Press Tab to browse the projects as a list.`
+    `${site.name}'s portfolio: a photo cut into puzzle pieces, one for About, one per project and one for Contact. Press Tab to browse them as a list.`
   );
   stage.appendChild(canvas);
   updateCanvasRect();
   bindCanvas();
 
-  // Canvas text on the piece sides needs the web fonts ready first
+  // The photo downloads while the web fonts load; canvas text on the piece sides needs the fonts first
+  const homePhoto = loadHomePhoto();
   await waitForFonts(2500);
-
-  const photo = await loadPhoto({
-    folder: config.photo.folder,
-    baseName: config.photo.baseName,
-    extensions: config.photo.extensions,
-    placeholderLabel: `Add your photo: ${config.photo.folder}${config.photo.baseName}.jpg`,
-    hue: 18,
-  });
+  const { photo, fullPhoto } = await homePhoto;
+  state.photo = { width: photo.width, height: photo.height, preview: !!fullPhoto };
   homeBackdropColor = samplePhotoTopColor(photo.texture.image, w / h) || theme.pageBg;
   applyBackdropColor(homeBackdropColor);
 
@@ -108,9 +130,11 @@ async function init() {
     renderer,
     texture: photo.texture,
     imageSize: { width: photo.width, height: photo.height },
-    items: PROJECTS.map(toHomeItem),
+    items: [ABOUT_ITEM, ...PROJECT_ITEMS, CONTACT_ITEM],
     settings: { ...config.puzzle },
     theme,
+    pieceCount: PROJECT_ITEMS.length + 2, // so every project gets a piece on every screen shape
+    pinLast: true,
     width: w,
     height: h,
   });
@@ -118,6 +142,7 @@ async function init() {
   wireView(homeView, 'home');
   active = homeView;
   level = 'home';
+  if (fullPhoto) swapInFullPhoto(fullPhoto, photo);
 
   // Deep link straight into a project
   const slug = parseHash();
@@ -128,7 +153,39 @@ async function init() {
   }
 
   bindGlobal();
+  if (level === 'home') stepThrough.start();
   requestAnimationFrame(loop);
+}
+
+// Starts the home photo downloading. With a preview (config.photo.preview) the small copy is shown
+// first and fullPhoto resolves the full one later; fullPhoto is null when there is nothing to follow.
+async function loadHomePhoto() {
+  const { folder, baseName, extensions, preview } = config.photo;
+  const full = loadPhoto({ folder, baseName, extensions, placeholder: false });
+  const small = preview ? await loadPhoto({ folder, ...splitFileName(preview, extensions), placeholder: false }) : null;
+  if (small) return { photo: small, fullPhoto: full };
+  const label = `Add your photo: ${folder}${baseName}.${(extensions && extensions[0]) || 'jpg'}`;
+  const photo = (await full) || placeholderPhoto({ label, hue: 18 });
+  return { photo, fullPhoto: null };
+}
+
+async function swapInFullPhoto(fullPhoto, preview) {
+  const full = await fullPhoto;
+  if (!full || !homeView) return;
+  try {
+    await full.texture.image?.decode?.(); // decode away from the render loop first
+  } catch {
+    // draw it anyway
+  }
+  homeView.setTexture(full.texture, { width: full.width, height: full.height });
+  preview.texture.dispose();
+  state.photo = { width: full.width, height: full.height, preview: false };
+}
+
+// 'name.jpg' -> that file only; 'name' -> each of the fallback extensions
+function splitFileName(name, fallbackExtensions) {
+  const match = /^(.+)\.([a-z0-9]+)$/i.exec(String(name));
+  return match ? { baseName: match[1], extensions: [match[2]] } : { baseName: String(name), extensions: fallbackExtensions };
 }
 
 // ---------- Render loop ----------
@@ -172,11 +229,18 @@ function bindCanvas() {
     if (!active || transitioning || event.pointerType === 'touch') return;
     const index = active.hover(event.clientX, event.clientY, canvas.getBoundingClientRect());
     canvas.style.cursor = index >= 0 ? 'pointer' : '';
+    // At home, the centre text names the piece under the mouse
+    if (active === homeView && active.raisedIndex === -1) {
+      pointerIndex = index;
+      setCentre(index);
+    }
   });
 
   canvas.addEventListener('pointerleave', () => {
     if (active && !transitioning) active.hover(-1e6, -1e6, canvas.getBoundingClientRect());
     canvas.style.cursor = '';
+    pointerIndex = -1;
+    if (homeView && active === homeView && !transitioning && active.raisedIndex === -1) setCentre(-1);
   });
 }
 
@@ -189,6 +253,11 @@ function bindGlobal() {
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('popstate', syncRoute);
   window.addEventListener('hashchange', syncRoute);
+  // Any input pauses the step-through; it carries on after a few quiet seconds
+  const poke = () => stepThrough.poke();
+  for (const type of ['pointermove', 'pointerdown', 'keydown', 'wheel']) {
+    window.addEventListener(type, poke, { capture: true, passive: true });
+  }
 }
 
 function onKeyDown(event) {
@@ -223,15 +292,25 @@ function onResize() {
   // A resize drops the raised piece, so reset the UI that follows it
   if (!transitioning) {
     openButton.hide();
+    if (homeView && active === homeView && homeView.raisedIndex === -1) {
+      homeView.highlight(-1);
+      pointerIndex = -1;
+      resetCentre(homeIntro());
+    }
     if (!panel.isOpen()) intro.show();
   }
 }
 
 // ---------- View events ----------
 function wireView(view, kind) {
-  view.on('raise', () => {
+  view.on('raise', (index, item) => {
     if (view !== active || transitioning) return;
     intro.hide();
+    // About and Contact have no puzzle of their own: their panel opens as the piece rises
+    if (kind === 'home' && isPage(item)) {
+      showPage(item);
+      return;
+    }
     if (panel.isOpen()) return;
     openButton.show(kind === 'home' ? 'Open project' : 'Open section');
     placeOpenButton();
@@ -241,6 +320,10 @@ function wireView(view, kind) {
     if (view !== active || transitioning) return;
     if (view.raisedIndex === -1) {
       openButton.hide();
+      if (kind === 'home') {
+        pointerIndex = -1; // a still mouse names nothing until it moves again
+        resetCentre(homeIntro());
+      }
       if (!panel.isOpen()) intro.show();
     }
   });
@@ -251,7 +334,7 @@ function onOpenClick() {
   const index = active.raisedIndex;
   if (index < 0) return;
   if (level === 'home') {
-    const project = PROJECTS[index];
+    const project = active.getItem(index)?.project;
     if (project) openProject(project, { dive: true, push: true });
   } else {
     openSection(index);
@@ -274,15 +357,88 @@ function openSection(index) {
 }
 
 function onPanelClose() {
-  if (transitioning || !active) return;
-  if (active.raisedIndex !== -1) {
+  if (transitioning) return;
+  if (active && active.raisedIndex !== -1) {
     if (level === 'project') {
       openButton.show('Open section');
       placeOpenButton();
+    } else if (isPage(active.getItem(active.raisedIndex))) {
+      active.drop(); // About and Contact have nothing more to show once their panel closes
     }
   } else {
     intro.show();
   }
+}
+
+// ---------- About and Contact ----------
+// From the nav or the keyboard list: at home the piece rises (the raise opens the panel); elsewhere
+// only the panel opens
+function openPage(item) {
+  if (transitioning) return;
+  if (level === 'home' && homeView && active === homeView) {
+    const index = homePiece(item);
+    if (index !== -1 && homeView.raisedIndex !== index) {
+      homeView.raise(index);
+      return;
+    }
+  }
+  showPage(item);
+}
+
+function showPage(item) {
+  openButton.hide();
+  intro.hide();
+  panel.open(item === ABOUT_ITEM ? aboutPanel() : contactPanel());
+}
+
+function aboutPanel() {
+  return { ...pageHeading(ABOUT_ITEM), body: toList(about.bio), note: about.built || null };
+}
+
+// Email gets a mail link and a Copy button; the other links open in a new tab. Empty ones show a reminder.
+function contactPanel() {
+  const value = (key) => String(contact[key] || '').trim();
+  const email = value('email');
+  const link = (label, url, text) =>
+    url ? { label, text, href: url, external: true } : { label, missing: `Add your ${label} link in src/config.js` };
+  return {
+    ...pageHeading(CONTACT_ITEM),
+    contacts: [
+      email
+        ? { label: 'Email', text: email, href: `mailto:${email}`, copy: email }
+        : { label: 'Email', missing: 'Add your email address in src/config.js' },
+      link('LinkedIn', value('linkedin'), shortUrl(value('linkedin'))),
+      link('GitHub', value('github'), shortUrl(value('github'))),
+      value('resume')
+        ? { label: 'Résumé', text: 'Open PDF', href: value('resume'), external: true }
+        : { label: 'Résumé', missing: 'Add your résumé PDF in src/config.js' },
+    ],
+  };
+}
+
+// ---------- The nav's list of projects ----------
+// Every project in the panel, each a link to #/<slug>, so the route change opens it. At home the list
+// belongs to no piece: a raised piece drops, and a lit one (the step-through's) goes dark.
+function openProjectList() {
+  if (transitioning) return;
+  if (level === 'home' && homeView && active === homeView) {
+    homeView.drop(); // does nothing when no piece is raised
+    homeView.highlight(-1);
+    pointerIndex = -1;
+    resetCentre(homeIntro());
+  }
+  openButton.hide();
+  intro.hide();
+  panel.open({
+    eyebrow: 'Portfolio',
+    title: 'Projects',
+    entries: PROJECTS.map((project) => ({
+      title: project.title || project.slug,
+      text: project.hook || '',
+      href: `#/${encodeURIComponent(project.slug)}`,
+      current: level === 'project' && currentProject === project,
+    })),
+  });
 }
 
 // ---------- Levels ----------
@@ -387,8 +543,9 @@ async function enterProject(project) {
 
   active = projectView;
   level = 'project';
+  stepThrough.stop();
   nav.setTrail(project.title || project.slug);
-  intro.set(projectIntro(project));
+  resetCentre(projectIntro(project));
   intro.show();
   openButton.hide();
   skipList.render();
@@ -408,11 +565,13 @@ function enterHome() {
   active = homeView;
   level = 'home';
   nav.setTrail(null);
-  intro.set(homeIntro());
+  pointerIndex = -1;
+  resetCentre(homeIntro());
   intro.show();
   openButton.hide();
   skipList.render();
   document.title = BASE_TITLE;
+  stepThrough.start();
   publish();
 }
 
@@ -487,6 +646,8 @@ function createSkipList() {
       button.textContent = entry.label;
       if (entry.current) button.setAttribute('aria-current', 'page');
       button.addEventListener('click', entry.onClick);
+      if (entry.onFocus) button.addEventListener('focus', entry.onFocus);
+      if (entry.onBlur) button.addEventListener('blur', entry.onBlur);
       li.append(button);
       ul.append(li);
     }
@@ -507,16 +668,32 @@ function createSkipList() {
       );
       el.append(group('Navigation', [{ label: 'Back to home', onClick: () => goHome() }]));
     }
+    // At home, a focused entry shows its piece on the puzzle the way the mouse shows it
+    const showPiece = (item) => ({
+      onFocus: () => {
+        if (level === 'home' && !transitioning) spotlight(homePiece(item));
+      },
+      onBlur: () => {
+        if (level === 'home' && !transitioning) spotlight(-1);
+      },
+    });
+    el.append(
+      group(
+        'About and contact',
+        [ABOUT_ITEM, CONTACT_ITEM].map((item) => ({ label: item.title, onClick: () => openPage(item), ...showPiece(item) }))
+      )
+    );
     el.append(
       group(
         'Projects',
-        PROJECTS.map((project) => ({
+        PROJECTS.map((project, i) => ({
           label: project.hook ? `${project.title} — ${project.hook}` : project.title || project.slug,
           current: level === 'project' && currentProject === project,
           onClick: () => {
             if (level === 'project' && currentProject === project) return;
             openProject(project, { dive: false, push: true });
           },
+          ...showPiece(PROJECT_ITEMS[i]),
         }))
       )
     );
@@ -526,9 +703,57 @@ function createSkipList() {
   return { el, render };
 }
 
+// ---------- Centre text ----------
+// The centre text names one home piece (index), or shows homeIntro() with -1. It cross-fades.
+function setCentre(index) {
+  if (index === centreIndex) return;
+  centreIndex = index;
+  intro.swap(index === -1 ? homeIntro() : pieceIntro(index));
+}
+
+// The same, at once, back to text that names no piece (a level change, a drop, a resize)
+function resetCentre(content) {
+  centreIndex = -1;
+  intro.set(content);
+}
+
+// Lights a home piece the way the mouse does and names it in the centre; -1 for neither
+function spotlight(index) {
+  if (!homeView || active !== homeView) return;
+  const lift = !(reducedMotion && reducedMotion.matches);
+  setCentre(homeView.highlight(index, { lift }) ? index : -1);
+}
+
+// The step-through runs only on the home level at rest, with nobody pointing at or tabbing through it
+function canStep() {
+  return (
+    level === 'home' &&
+    !!homeView &&
+    active === homeView &&
+    !transitioning &&
+    homeView.raisedIndex === -1 &&
+    !panel.isOpen() &&
+    !document.hidden &&
+    pointerIndex === -1 &&
+    !skipList.el.contains(document.activeElement)
+  );
+}
+
 // ---------- Helpers ----------
 function homeIntro() {
   return { eyebrow: 'Portfolio', title: site.name, subtitle: site.tagline, hint: site.hint };
+}
+
+// A home piece's text: About's or Contact's heading, or a project's name, numbered (unless the name is
+// already the number)
+function pieceIntro(index) {
+  const item = homeView ? homeView.getItem(index) : null;
+  if (isPage(item)) return { ...pageHeading(item), subtitle: '', hint: 'Click to open' };
+  const project = item ? item.project : null;
+  const title = String((project && (project.title || project.slug)) || '');
+  const number = `Project ${String(PROJECTS.indexOf(project) + 1).padStart(2, '0')}`;
+  const eyebrow = title.trim().toLowerCase() === number.toLowerCase() ? 'Portfolio' : number;
+  return { eyebrow, title, subtitle: '', hint: 'Click to open' };
 }
 
 function projectIntro(project) {
@@ -539,7 +764,38 @@ function projectIntro(project) {
 }
 
 function toHomeItem(project) {
-  return { title: project.title || '', hook: project.hook || '', tags: Array.isArray(project.tags) ? project.tags : [] };
+  return { project, title: project.title || '', hook: project.hook || '', tags: Array.isArray(project.tags) ? project.tags : [] };
+}
+
+// About and Contact are pages of their own, not projects
+function isPage(item) {
+  return item === ABOUT_ITEM || item === CONTACT_ITEM;
+}
+
+// Their eyebrow and title, for the centre text and the panel alike
+function pageHeading(item) {
+  return item === ABOUT_ITEM
+    ? { eyebrow: 'About me', title: about.title || site.name }
+    : { eyebrow: 'Get in touch', title: contact.title || 'Contact' };
+}
+
+// The home piece that shows an item, or -1
+function homePiece(item) {
+  if (!homeView || !item) return -1;
+  for (let i = 0; i < homeView.pieceTotal; i++) if (homeView.getItem(i) === item) return i;
+  return -1;
+}
+
+// The home pieces the step-through visits, in reading order: About, the projects, then Contact
+function homeSteps() {
+  const steps = [];
+  for (let i = 0; homeView && i < homeView.pieceTotal; i++) if (homeView.getItem(i)) steps.push(i);
+  return steps;
+}
+
+// 'https://www.github.com/name/' -> 'github.com/name'
+function shortUrl(url) {
+  return String(url).replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
 }
 
 function toSectionItem(section) {
@@ -656,7 +912,8 @@ function fail(err, message) {
   console.error('[portfolio]', err);
   state.ready = false;
   state.error = String((err && err.message) || err);
-  intro.set({
+  stepThrough.stop();
+  resetCentre({
     eyebrow: 'Portfolio',
     title: site.name,
     subtitle: message || 'Something went wrong while building the puzzle. Browse the projects from the list instead.',

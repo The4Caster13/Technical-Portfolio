@@ -144,16 +144,18 @@ button {
 
 /* ---------- Nav ---------- */
 
+/* Three columns: the wordmark (and breadcrumb), the links in a pill, the Résumé button. The side
+   columns share what's left equally, so the pill stays in the middle */
 .nav {
   position: absolute;
   top: 0;
   left: 0;
   right: 0;
   z-index: 4;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  column-gap: 16px;
   height: calc(var(--nav-h) + env(safe-area-inset-top, 0px));
   padding: env(safe-area-inset-top, 0px) clamp(16px, 3vw, 36px) 0;
   pointer-events: none;
@@ -227,13 +229,54 @@ button {
   color: var(--ink);
 }
 
-.nav__home {
+/* The main links, in a frosted pill; the current one is filled */
+.nav__links {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.18);
+  border-radius: 999px;
+  background: rgb(var(--page-bg-rgb) / 0.42);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
   pointer-events: auto;
-  flex: none;
+}
+
+.nav__link {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.78);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.nav__link:hover {
+  background: rgb(var(--ink-rgb) / 0.12);
+  color: var(--ink);
+}
+
+/* Dark text on the cream fill, whatever colour the page takes from the photo */
+.nav__link[aria-current] {
+  background: var(--ink);
+  color: var(--paper-ink);
+}
+
+.nav__resume {
+  justify-self: end;
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 15px 8px 12px;
+  gap: 7px;
+  padding: 8px 14px 8px 16px;
   border: 1px solid rgb(var(--ink-rgb) / 0.32);
   border-radius: 999px;
   background: rgb(var(--page-bg-rgb) / 0.3);
@@ -244,24 +287,21 @@ button {
   font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.01em;
-  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
   transition: background-color 0.2s, border-color 0.2s, color 0.2s;
 }
 
-.nav__home:hover {
+.nav__resume:hover {
   background: var(--ink);
   border-color: var(--ink);
-  color: var(--page-bg);
+  color: var(--paper-ink);
 }
 
-.nav__home svg {
+.nav__resume svg {
   flex: none;
-  width: 16px;
-  height: 16px;
-}
-
-.nav__home:focus-visible {
-  border-radius: 999px;
+  width: 13px;
+  height: 13px;
 }
 
 /* ---------- Intro text over the photo ---------- */
@@ -285,6 +325,30 @@ button {
 .intro--hidden {
   opacity: 0;
   transform: translateY(-12px) scale(0.985);
+}
+
+/* What's on screen. swap() fades it out, changes the text, and fades it back in (intro.js) */
+.intro__body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transition: opacity 0.26s ease, transform 0.36s var(--ease-out);
+}
+
+.intro--swapping .intro__body {
+  opacity: 0;
+  transform: translateY(5px);
+  transition: opacity 0.17s ease, transform 0.17s ease;
+}
+
+/* The same text for screen readers, which never sees swap() */
+.intro__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .intro__eyebrow {
@@ -320,6 +384,18 @@ button {
   text-wrap: balance;
 }
 
+/* Long project names step down a size, so they stay on one or two lines */
+.intro__title--long {
+  max-width: 16ch;
+  font-size: clamp(42px, 6.6vw, 100px);
+}
+
+.intro__title--longer {
+  max-width: 18ch;
+  font-size: clamp(36px, 5.2vw, 78px);
+  line-height: 0.96;
+}
+
 .intro__subtitle {
   max-width: 38ch;
   margin: 22px 0 0;
@@ -329,16 +405,24 @@ button {
   text-wrap: balance;
 }
 
+/* On a soft dark backing, so it reads over any part of the photo; the text pulses, the backing doesn't */
 .intro__hint {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  margin: 32px 0 0;
+  margin: 30px 0 0;
+  padding: 9px 17px 9px 15px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.2);
+  border-radius: 999px;
+  background: rgb(12 12 14 / 0.36);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
   font-family: var(--font-mono);
   font-size: 11.5px;
   font-weight: 500;
   letter-spacing: 0.2em;
   text-transform: uppercase;
+  text-shadow: none;
   color: rgb(var(--ink-rgb) / 0.88);
   animation: hint-pulse 2.6s ease-in-out infinite;
 }
@@ -352,8 +436,8 @@ button {
 
 @keyframes hint-pulse {
   0%,
-  100% { opacity: 0.5; }
-  50% { opacity: 1; }
+  100% { color: rgb(var(--ink-rgb) / 0.62); }
+  50% { color: rgb(var(--ink-rgb) / 1); }
 }
 
 /* ---------- Open button (follows the raised piece) ---------- */
@@ -601,6 +685,171 @@ button {
   height: 14px;
 }
 
+/* Contact rows: a label over a link, a Copy button, or a reminder */
+.panel__contacts {
+  margin: 4px 0 28px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__contacts li {
+  display: grid;
+  gap: 4px;
+  padding: 14px 0;
+  border-bottom: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__contact-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: rgb(var(--paper-ink-rgb) / 0.58);
+}
+
+.panel__contact-value {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.panel__contact-value a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--paper-ink);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--paper-ink-rgb) / 0.3);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.2s;
+}
+
+.panel__contact-value a:hover {
+  text-decoration-color: currentColor;
+}
+
+.panel__contact-value svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.panel__missing {
+  font-size: 15px;
+  color: rgb(var(--paper-ink-rgb) / 0.55);
+}
+
+.panel__copy {
+  flex: none;
+  padding: 6px 14px;
+  border: 1px solid rgb(var(--paper-ink-rgb) / 0.28);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--paper-ink);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.panel__copy:hover {
+  background: var(--paper-ink);
+  border-color: var(--paper-ink);
+  color: var(--paper);
+}
+
+.panel__copy:focus-visible {
+  border-radius: 999px;
+}
+
+.panel__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Entries: links, each a title over a line of text (the nav's list of projects) */
+.panel__entries {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__entries li {
+  border-bottom: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__entries a {
+  display: grid;
+  gap: 3px;
+  margin: 0 -12px;
+  padding: 14px 12px;
+  border-radius: 8px;
+  color: var(--paper-ink);
+  text-decoration: none;
+  transition: background-color 0.2s;
+}
+
+.panel__entries a:hover {
+  background: rgb(var(--paper-ink-rgb) / 0.06);
+}
+
+.panel__entry-title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  line-height: 1.1;
+}
+
+.panel__entry-text {
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: rgb(var(--paper-ink-rgb) / 0.66);
+}
+
+/* The project on screen now */
+.panel__entries a[aria-current="page"] .panel__entry-title::after {
+  content: "You’re here";
+  margin-left: 12px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  vertical-align: 0.4em;
+  color: rgb(var(--paper-ink-rgb) / 0.75);
+}
+
+/* A titled block after the rest, e.g. "How this site was built" */
+.panel__note {
+  margin: 32px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid rgb(var(--paper-ink-rgb) / 0.14);
+}
+
+.panel__note-title {
+  margin: 0 0 12px;
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+.panel__note .panel__bullets {
+  margin-bottom: 0;
+}
+
 /* ---------- Keyboard / screen-reader list (shown when it gets focus) ---------- */
 
 .skip-list {
@@ -692,7 +941,54 @@ button {
 
 /* ---------- Small screens ---------- */
 
+/* Home is in the pill, so where room runs short the breadcrumb keeps only the project's name */
+@media (max-width: 1100px) {
+  .nav__trail a,
+  .nav__sep {
+    display: none;
+  }
+}
+
+/* Just above the two-row layout even the name has no room, and the centre text shows it anyway */
+@media (min-width: 721px) and (max-width: 880px) {
+  .nav__trail {
+    display: none;
+  }
+}
+
 @media (max-width: 720px) {
+  /* The nav takes two rows: the wordmark and Résumé, then the pill */
+  :root {
+    --nav-h: 100px;
+  }
+
+  .nav {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 54px 42px;
+  }
+
+  .nav__left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .nav__resume {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .nav__links {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
+    padding: 3px;
+  }
+
+  .nav__link {
+    padding: 7px clamp(10px, 3.6vw, 14px);
+    font-size: 13px;
+  }
+
   .panel {
     top: auto;
     left: 0;
@@ -730,9 +1026,15 @@ button {
     font-size: 21px;
   }
 
-  .nav__trail a,
-  .nav__sep {
-    display: none;
+  /* The pill spans its row */
+  .nav__links {
+    justify-self: stretch;
+    justify-content: space-between;
+  }
+
+  .nav__resume {
+    padding: 6px 12px 6px 13px;
+    font-size: 12.5px;
   }
 
   .nav__current {
@@ -753,8 +1055,8 @@ button {
     animation: none;
   }
 
-  .intro__hint {
-    opacity: 0.88;
+  .intro--swapping .intro__body {
+    transform: none;
   }
 
   .intro,

@@ -1,4 +1,5 @@
-// Top nav: wordmark (click = home), breadcrumb inside a project, Home button on the right.
+// Top nav: wordmark (click = home) and, inside a project, a breadcrumb on the left; the main links
+// (Home, About, Projects, Contact) in a pill in the middle; a Résumé link on the right, once there is one.
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function icon(paths, size = 16) {
@@ -21,7 +22,14 @@ function icon(paths, size = 16) {
   return svg;
 }
 
-export function createNav({ name = '', onHome = () => {} } = {}) {
+export function createNav({
+  name = '',
+  resume = '',
+  onHome = () => {},
+  onAbout = () => {},
+  onProjects = () => {},
+  onContact = () => {},
+} = {}) {
   const el = document.createElement('header');
   el.className = 'nav';
 
@@ -63,22 +71,61 @@ export function createNav({ name = '', onHome = () => {} } = {}) {
   trail.append(trailHome, sep, current);
   left.append(wordmark, trail);
 
-  const home = document.createElement('button');
-  home.type = 'button';
-  home.id = 'nav-home';
-  home.className = 'nav__home';
-  const homeLabel = document.createElement('span');
-  homeLabel.textContent = 'Home';
-  home.append(icon(['M3.5 10.5 12 3.5l8.5 7', 'M5.5 9v11h4.5v-6h4v6h4.5V9']), homeLabel);
-  home.addEventListener('click', () => onHome());
+  // The main links. Home is a link; the others open the side panel, so they're buttons
+  const links = document.createElement('nav');
+  links.className = 'nav__links';
+  links.setAttribute('aria-label', 'Main');
 
-  el.append(left, home);
+  const home = document.createElement('a');
+  home.className = 'nav__link';
+  home.href = '#/';
+  home.textContent = 'Home';
+  home.addEventListener('click', (event) => {
+    event.preventDefault();
+    onHome();
+  });
 
+  const button = (label, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav__link';
+    b.textContent = label;
+    b.addEventListener('click', () => onClick());
+    return b;
+  };
+  const projects = button('Projects', onProjects);
+  links.append(home, button('About', onAbout), projects, button('Contact', onContact));
+  el.append(left, links);
+
+  // The résumé PDF in a new tab, only once config.contact.resume names one
+  const pdf = String(resume || '').trim();
+  if (pdf) {
+    const link = document.createElement('a');
+    link.className = 'nav__resume';
+    link.href = pdf;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    const label = document.createElement('span');
+    label.textContent = 'Résumé';
+    link.append(label, icon(['M7 17 17 7', 'M8 7h9v9'], 13));
+    el.append(link);
+  }
+
+  // The filled link: Projects inside a project (the current section; the breadcrumb names the page),
+  // Home everywhere else
+  const setCurrent = (link) => {
+    for (const a of links.children) a.removeAttribute('aria-current');
+    link.setAttribute('aria-current', link === home ? 'page' : 'true');
+  };
+  setCurrent(home);
+
+  // title: the project's name inside a project (Projects becomes the current link), or null at home
   function setTrail(title) {
     const text = title == null ? '' : String(title).trim();
     current.textContent = text;
     trail.hidden = text === '';
     el.classList.toggle('nav--deep', text !== '');
+    setCurrent(text === '' ? home : projects);
   }
 
   return { el, setTrail };
