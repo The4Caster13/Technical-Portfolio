@@ -78,7 +78,6 @@ const nav = createNav({
   resume: contact.resume,
   onHome: () => goHome(),
   onAbout: () => openPage(ABOUT_ITEM),
-  onProjects: () => openProjectList(),
   onContact: () => openPage(CONTACT_ITEM),
   onProgress: () => onProgressClick(),
 });

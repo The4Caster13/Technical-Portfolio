@@ -1,5 +1,5 @@
 // Top nav: wordmark (click = home) and, inside a project, a breadcrumb on the left; the main links
-// (Home, About, Projects, Contact) in a pill in the middle; on the right, how many projects have been
+// (Home, About, Contact) in a pill in the middle; on the right, how many projects have been
 // read (home only) and a Résumé link, once there is one.
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -28,7 +28,6 @@ export function createNav({
   resume = '',
   onHome = () => {},
   onAbout = () => {},
-  onProjects = () => {},
   onContact = () => {},
   onProgress = () => {},
 } = {}) {
@@ -95,8 +94,7 @@ export function createNav({
     b.addEventListener('click', () => onClick());
     return b;
   };
-  const projects = button('Projects', onProjects);
-  links.append(home, button('About', onAbout), projects, button('Contact', onContact));
+  links.append(home, button('About', onAbout), button('Contact', onContact));
 
   const right = document.createElement('div');
   right.className = 'nav__right';
@@ -125,21 +123,20 @@ export function createNav({
     right.append(link);
   }
 
-  // The filled link: Projects inside a project (the current section; the breadcrumb names the page),
-  // Home everywhere else
-  const setCurrent = (link) => {
-    for (const a of links.children) a.removeAttribute('aria-current');
-    link.setAttribute('aria-current', link === home ? 'page' : 'true');
+  // The filled link: Home at home; none inside a project (the breadcrumb names the page)
+  const setCurrent = (atHome) => {
+    if (atHome) home.setAttribute('aria-current', 'page');
+    else home.removeAttribute('aria-current');
   };
-  setCurrent(home);
+  setCurrent(true);
 
-  // title: the project's name inside a project (Projects becomes the current link), or null at home
+  // title: the project's name inside a project, or null at home
   function setTrail(title) {
     const text = title == null ? '' : String(title).trim();
     current.textContent = text;
     trail.hidden = text === '';
     el.classList.toggle('nav--deep', text !== '');
-    setCurrent(text === '' ? home : projects);
+    setCurrent(text === '');
   }
 
   // The counter, shown when visible and there are projects; it ticks when the count goes up
