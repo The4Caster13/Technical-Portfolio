@@ -19,6 +19,10 @@
 //
 // Project 01 is written out in full as a template. The others use the same placeholder
 // sections: replace `sections: placeholderSections()` with your own list when you fill one in.
+// The last two, Design and Photography, are built from galleries.js and link to design.html and
+// photography.html.
+
+import { photoSeries, designProjects } from './galleries.js';
 
 const placeholderSections = () => [
   {
@@ -163,6 +167,40 @@ export default [
   placeholderProject(11),
   placeholderProject(12),
   placeholderProject(13),
-  placeholderProject(14),
-  placeholderProject(15),
+  {
+    slug: 'design',
+    cover: 'cover.webp',
+    title: '3D Modelling & Design',
+    hook: 'Houses, a snowboard launcher and a road, from sketch to model',
+    tags: ['SketchUp', 'Drafting'],
+    area: 'hobby',
+    year: '2024–2025',
+    links: [{ label: 'See every drawing and model', url: 'design.html' }],
+    sections: designProjects.map((p) => ({
+      id: p.id,
+      title: p.title,
+      peek: `${p.location}, ${p.year}`,
+      body: [p.description],
+      image: p.media.find((m) => m.type !== 'video')?.file,
+      links: [{ label: `See all of ${p.title}`, url: `design.html#${p.id}` }],
+    })),
+  },
+  {
+    slug: 'photography',
+    cover: 'cover.webp',
+    title: 'Photography',
+    hook: 'Six photo series, each planned around one idea',
+    tags: ['Photography', 'Composition'],
+    area: 'hobby',
+    year: '2022–2025',
+    links: [{ label: 'Open the photo gallery', url: 'photography.html' }],
+    sections: photoSeries.map((s) => ({
+      id: s.id,
+      title: s.title,
+      peek: `${s.location}, ${s.year}`,
+      body: [s.description],
+      image: s.cover,
+      links: [{ label: 'View the series', url: `photography.html#${s.id}` }],
+    })),
+  },
 ];

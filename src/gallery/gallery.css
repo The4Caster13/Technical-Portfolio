@@ -1,0 +1,320 @@
+/* photography.html and design.html: same colours and fonts as the puzzle (src/styles.css) */
+:root {
+  --page-bg: #0c0c0e;
+  --ink: #f3efe8;
+  --ink-rgb: 243 239 232;
+  --accent: #ff5b24;
+  --font-display: "Instrument Serif", Georgia, serif;
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --fade: 0.7s;
+  color-scheme: dark;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --fade: 0.01s; }
+  html { scroll-behavior: auto !important; }
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--page-bg);
+  color: var(--ink);
+  font: 400 16px/1.6 var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Photography: the page takes on the current photo's colour */
+body.photos {
+  background: var(--tint, var(--page-bg));
+  transition: background-color var(--fade) ease;
+}
+
+a { color: inherit; }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+/* Top bar */
+.g-top {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px clamp(16px, 4vw, 48px);
+  background: rgb(12 12 14 / 0.55);
+  backdrop-filter: blur(10px);
+}
+
+.g-back {
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: none;
+  opacity: 0.85;
+}
+.g-back:hover { opacity: 1; }
+
+.g-top__title {
+  margin-left: auto;
+  font: 500 12px/1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+
+.g-main {
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  padding: 24px clamp(16px, 4vw, 48px) 72px;
+}
+
+.g-eyebrow {
+  margin: 0 0 6px;
+  font: 500 12px/1.4 var(--font-mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0.65;
+}
+
+.g-title {
+  margin: 0 0 24px;
+  font: 400 clamp(36px, 5vw, 64px)/1.05 var(--font-display);
+}
+
+/* Series / project links */
+.g-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 32px;
+}
+
+.g-tabs a {
+  padding: 8px 14px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.25);
+  border-radius: 999px;
+  font-size: 14px;
+  text-decoration: none;
+  transition: background-color 0.2s, color 0.2s;
+}
+.g-tabs a:hover { background: rgb(var(--ink-rgb) / 0.12); }
+.g-tabs a[aria-current] {
+  background: var(--ink);
+  color: var(--page-bg);
+  border-color: var(--ink);
+}
+
+.g-note {
+  margin: 0;
+  padding: 24px;
+  text-align: center;
+  opacity: 0.8;
+}
+
+.g-pill {
+  display: inline-flex;
+  gap: 8px;
+  margin-top: 32px;
+  padding: 12px 20px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.3);
+  border-radius: 999px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.g-pill:hover { background: rgb(var(--ink-rgb) / 0.12); }
+
+/* Carousel: one photo at a time, cross-fading */
+.carousel {
+  position: relative;
+  /* the window's height less the bar, tabs and title above, so the whole photo shows */
+  height: clamp(320px, calc(100vh - 290px), 900px);
+  touch-action: pan-y;
+}
+
+.carousel__slides,
+.carousel__slide {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+}
+
+.carousel__slide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--fade) ease, visibility 0s var(--fade);
+}
+
+.carousel__slide.is-active {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--fade) ease, visibility 0s;
+}
+
+.carousel__slide img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 0.45);
+}
+
+.carousel__btn {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-top: -24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.45);
+  color: var(--ink);
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: background-color 0.2s;
+}
+.carousel__btn:hover { background: rgb(0 0 0 / 0.7); }
+.carousel__btn--prev { left: 12px; }
+.carousel__btn--next { right: 12px; }
+
+.carousel__btn svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.carousel__count {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 2;
+  margin: 0;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  font: 500 12px/1.6 var(--font-mono);
+  transform: translateX(-50%);
+  backdrop-filter: blur(6px);
+}
+
+.carousel__caption {
+  max-width: 72ch;
+  min-height: 4.8em;
+  margin: 20px auto 0;
+  font-size: 15px;
+  text-align: center;
+  opacity: 0.9;
+}
+
+/* Details under the carousel */
+.g-details {
+  max-width: 760px;
+  margin: 48px auto 0;
+  padding: clamp(20px, 4vw, 40px);
+  border-radius: 16px;
+  background: rgb(0 0 0 / 0.35);
+}
+
+.g-details__title {
+  margin: 0 0 12px;
+  font: 400 32px/1.1 var(--font-display);
+}
+
+.g-details__text { margin: 0 0 24px; }
+
+.g-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+
+.g-facts dt {
+  font: 500 11px/1.4 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+
+.g-facts dd { margin: 2px 0 0; }
+
+/* Design page */
+.d-project {
+  padding: 40px 0;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.12);
+  scroll-margin-top: 64px;
+}
+
+.d-project__title {
+  margin: 0 0 12px;
+  font: 400 clamp(30px, 4vw, 44px)/1.1 var(--font-display);
+}
+
+.d-project__text {
+  max-width: 70ch;
+  margin: 0 0 24px;
+  opacity: 0.9;
+}
+
+.d-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+
+.d-media {
+  margin: 0;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgb(var(--ink-rgb) / 0.06);
+}
+
+.d-media img,
+.d-media video {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+/* a fixed frame, so the page doesn't shift (and #links land) before the video's size is known */
+.d-media video {
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+}
+
+.d-media figcaption {
+  padding: 10px 14px;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+@media (max-width: 600px) {
+  .carousel { height: min(60vh, 120vw); }
+  .carousel__btn { width: 40px; height: 40px; margin-top: -20px; }
+  .carousel__btn--prev { left: 4px; }
+  .carousel__btn--next { right: 4px; }
+}

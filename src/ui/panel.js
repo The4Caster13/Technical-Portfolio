@@ -58,11 +58,14 @@ function appendLinks(parent, links) {
     const li = document.createElement('li');
     const a = document.createElement('a');
     a.href = safeUrl(link.url);
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
+    const external = a.origin !== location.origin; // this site's own pages open in the same tab
+    if (external) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
     const label = document.createElement('span');
     label.textContent = link.label ? String(link.label) : a.href;
-    a.append(label, externalIcon());
+    a.append(label, external ? externalIcon() : arrowIcon());
     li.append(a);
     ul.append(li);
   }

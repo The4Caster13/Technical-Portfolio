@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Photography — Matthew Chen</title>
+    <meta name="description" content="Matthew Chen's photo series, one carousel each." />
+    <meta name="theme-color" content="#0c0c0e" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
+    <link rel="stylesheet" href="./src/gallery/gallery.css" />
+  </head>
+  <body class="photos">
+    <header class="g-top">
+      <a class="g-back" href="./#/photography"><span aria-hidden="true">←</span> Portfolio</a>
+      <span class="g-top__title">Photography</span>
+    </header>
+
+    <main class="g-main">
+      <nav class="g-tabs" aria-label="Photo series" id="tabs"></nav>
+
+      <section class="g-series" aria-labelledby="series-title">
+        <p class="g-eyebrow" id="series-meta"></p>
+        <h1 class="g-title" id="series-title"></h1>
+
+        <div class="carousel" id="carousel" aria-roledescription="carousel">
+          <div class="carousel__slides" id="slides"></div>
+          <button class="carousel__btn carousel__btn--prev" id="prev" type="button" aria-label="Previous photo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>
+          </button>
+          <button class="carousel__btn carousel__btn--next" id="next" type="button" aria-label="Next photo">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg>
+          </button>
+          <p class="carousel__count" id="count" aria-live="polite"></p>
+        </div>
+        <p class="carousel__caption" id="caption"></p>
+
+        <div class="g-details">
+          <h2 class="g-details__title">Project details</h2>
+          <p class="g-details__text" id="series-text"></p>
+          <dl class="g-facts">
+            <div><dt>Year</dt><dd id="series-year"></dd></div>
+            <div><dt>Location</dt><dd id="series-place"></dd></div>
+          </dl>
+          <a class="g-pill" href="./#/photography"><span aria-hidden="true">←</span> Back to the portfolio</a>
+        </div>
+      </section>
+    </main>
+
+    <noscript><p class="g-note">Turn JavaScript on to see the photos.</p></noscript>
+    <script type="module" src="./src/gallery/photography.js"></script>
+  </body>
+</html>
